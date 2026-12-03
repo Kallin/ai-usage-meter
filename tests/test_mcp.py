@@ -1,4 +1,7 @@
 import json
+import time
+
+import usage
 
 from tests.test_usage import FixtureHome
 
@@ -81,3 +84,25 @@ class MCPTests(FixtureHome):
         self.assertTrue(invalid["result"]["isError"])
         self.assertEqual(missing["error"]["code"], -32601)
         self.assertEqual(self.count_calls(), 0)
+
+    def test_both_tools_report_before_reset_risk_below_usage_bar(self):
+        now = int(time.time())
+        old = usage.pool_row("ChatGPT", "Codex", "weekly", now, used=40, as_of=now - 1800)
+        usage.record_history(self.home, [old], now, False, "ChatGPT")
+        limits = {"limit_id": "codex", "primary": {"used_percent": 70, "window_minutes": 10080,
+                                                     "resets_at": now + 9000}}
+        self.install_codex(mtime=now, contents=json.dumps({"rate_limits": limits}))
+        _, summary, start = self.exchange(
+            self.call(2, "ai_usage", provider="ChatGPT"),
+            self.call(3, "ai_usage_can_start", provider="ChatGPT", pool="Codex"),
+        )
+        row, = json.loads(summary["result"]["content"][0]["text"])
+        self.assertEqual((row["state"], row["burn_rate_pph"]), ("ok", 60))
+        self.assertAlmostEqual(row["runs_out_in_seconds"], 1800, delta=5)
+        self.assertIs(row["runs_out_before_reset"], True)
+        self.assertIn("Projected out before reset", summary["result"]["content"][1]["text"])
+        decision = start["result"]["structuredContent"]
+        self.assertFalse(decision["can_start"])
+        self.assertIn("before reset", decision["reason"])
+        self.assertEqual(decision["windows"][0]["burn_rate_pph"], 60)
+        self.assertTrue(decision["windows"][0]["runs_out_before_reset"])

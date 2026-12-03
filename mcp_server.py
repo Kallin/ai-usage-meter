@@ -3,14 +3,14 @@
 import json
 import sys
 
-from usage import collect_usage, percent_text, provider_name, reset_text
+from usage import burn_text, collect_usage, percent_text, provider_name, reset_text
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 PROVIDER_PROPERTY = {"type": "string", "description": "Claude, ChatGPT, or Antigravity"}
 TOOLS = [
     {
         "name": "ai_usage",
-        "description": "Read current allowance windows and summarize limits and reset times.",
+        "description": "Read allowance windows, recent burn rates, reset times and projected exhaustion.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -26,7 +26,7 @@ TOOLS = [
     },
     {
         "name": "ai_usage_can_start",
-        "description": "Check whether every reported window of a pool is below its usage bar.",
+        "description": "Check usage bars and whether the current pace will exhaust a pool before reset.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -58,15 +58,17 @@ def describe(row):
     if row["resets_at"]:
         reset += f", {row['resets_at']}"
     return (f"{row['provider']} / {row['pool']} ({row['window']}, "
-            f"{percent_text(row['used_percent'])} used, {reset})")
+            f"{percent_text(row['used_percent'])} used, {burn_text(row)}, {reset})")
 
 
 def usage_summary(rows):
-    return "\n".join(
+    limits = "\n".join(
         f"{state.title()}: " + ("; ".join(describe(row) for row in rows if row["state"] == state)
                               or "none")
         for state in ("out", "low")
     )
+    risks = [describe(row) for row in rows if row["runs_out_before_reset"] and row["state"] != "out"]
+    return limits + ("\nProjected out before reset: " + "; ".join(risks) if risks else "")
 
 
 def can_start(rows, pool):
@@ -81,10 +83,11 @@ def can_start(rows, pool):
         reason = describe(row)
         if row["note"]:
             reason += f" ({row['note']})"
-        if row["state"] == "ok":
+        if row["state"] == "ok" and not row["runs_out_before_reset"]:
             ready.append(reason)
         else:
-            blockers.append(f"{row['state']}: {reason}")
+            label = row["state"] if row["state"] != "ok" else "projected out"
+            blockers.append(f"{label}: {reason}")
     if blockers:
         return False, "; ".join(blockers)
     return True, "All reported windows are below their usage bars: " + "; ".join(ready)
@@ -116,9 +119,12 @@ def call_tool(params):
         if not pool:
             raise ValueError("pool must be nonempty")
         provider = provider_name(args["provider"])
-        allowed, reason = can_start(collect_usage(provider=provider), pool)
+        rows = collect_usage(provider=provider)
+        allowed, reason = can_start(rows, pool)
         result = text_result(f"{'Yes' if allowed else 'No'}. {reason}")
-        result["structuredContent"] = {"can_start": allowed, "reason": reason}
+        result["structuredContent"] = {"can_start": allowed, "reason": reason, "windows": [
+            row for row in rows if row["pool"].casefold() == pool.casefold()
+        ]}
         return result
     except ValueError as error:
         return text_result(str(error), is_error=True)
@@ -130,7 +136,7 @@ def dispatch(method, params):
         return {
             "protocolVersion": version if version in PROTOCOLS else PROTOCOLS[0],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "ai-usage-meter", "version": "1.0.0"},
+            "serverInfo": {"name": "ai-usage-meter", "version": "2.0.0"},
         }
     if method in ("ping", "notifications/initialized"):
         return {}

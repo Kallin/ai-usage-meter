@@ -8,9 +8,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 
 PROVIDERS = ("Claude", "ChatGPT", "Antigravity")
@@ -382,7 +384,134 @@ def provider_name(name):
     raise ValueError(f"Unknown provider {name!r}. Choose {', '.join(PROVIDERS)}")
 
 
-def collect_usage(provider=None, refresh=False, home=None):
+ALLOWANCE_KEY = ("provider", "pool", "window")
+RETENTION = 14 * 86400
+RATE_WINDOW = 3600
+MIN_RATE_SPAN = 300
+MAX_READING_AGE = 900
+CREATE_SAMPLES = """
+    CREATE TABLE IF NOT EXISTS samples (
+        id INTEGER PRIMARY KEY, provider TEXT NOT NULL, pool TEXT NOT NULL,
+        window TEXT NOT NULL, as_of TEXT NOT NULL, used_percent REAL
+    )
+"""
+
+
+def timestamp(stamp):
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
+def history_path(home):
+    return home / "Library/Application Support/ai-usage-meter/history.sqlite3"
+
+
+def history_series(connection, cutoff, provider=None):
+    query = "SELECT provider, pool, window, as_of, used_percent FROM samples WHERE as_of >= ?"
+    params = [cutoff]
+    if provider:
+        query += " AND provider = ?"
+        params.append(provider)
+    groups = {}
+    for name, pool, window, stamp, used in connection.execute(query + " ORDER BY as_of, id", params):
+        samples = groups.setdefault((name, pool, window), [])
+        segment = samples[-1]["segment"] if samples else 0
+        if samples and used is not None:
+            previous = samples[-1]["used_percent"]
+            if previous is None or used < previous:
+                segment += 1
+        samples.append({"as_of": stamp, "used_percent": used, "segment": segment})
+    return groups
+
+
+def export_history(groups):
+    return [dict(zip(ALLOWANCE_KEY, key), samples=samples) for key, samples in groups.items()]
+
+
+def read_history(home, now):
+    path = history_path(home)
+    if not path.exists():
+        return []
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        # A simultaneous first refresh may still be creating the table.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='samples'").fetchone():
+            return []
+        return export_history(history_series(db, utc_iso(now - RETENTION)))
+
+
+def record_history(home, rows, now, full, provider):
+    path = history_path(home)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cutoff = utc_iso(now - RETENTION)
+    current = utc_iso(now)
+    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+        # Serialize the duplicate check and insert across menu, CLI and MCP refreshes.
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(CREATE_SAMPLES)
+        db.execute("CREATE INDEX IF NOT EXISTS by_reading ON samples(provider, pool, window, as_of)")
+        db.execute("CREATE INDEX IF NOT EXISTS by_time ON samples(as_of)")
+        db.execute("DELETE FROM samples WHERE as_of < ?", (cutoff,))
+        for row in rows:
+            stamp = row["as_of"]
+            if stamp is None or stamp < cutoff or stamp > current:
+                continue
+            identity = tuple(row[k] for k in ALLOWANCE_KEY) + (stamp,)
+            last = db.execute("""SELECT used_percent FROM samples
+                WHERE provider=? AND pool=? AND window=? AND as_of=? ORDER BY id DESC LIMIT 1""",
+                              identity).fetchone()
+            if last != (row["used_percent"],):
+                db.execute("INSERT INTO samples(provider,pool,window,as_of,used_percent) VALUES(?,?,?,?,?)",
+                           identity + (row["used_percent"],))
+        return history_series(db, cutoff if full else utc_iso(now - RATE_WINDOW), provider)
+
+
+def recent_rate(row, samples, now, reset):
+    """Use distinct source times in the latest uninterrupted segment."""
+    used, stamp = row["used_percent"], row["as_of"]
+    if used is None or not stamp:
+        return "unknown", None
+    latest = timestamp(stamp)
+    if not 0 <= now - latest <= MAX_READING_AGE or (reset is not None and reset <= now):
+        return "stale", None
+    if not samples or (samples[-1]["as_of"], samples[-1]["used_percent"]) != (stamp, used):
+        return "insufficient_data", None
+
+    cutoff = utc_iso(now - RATE_WINDOW)
+    # Walking backward selects the final correction at the oldest timestamp.
+    first = samples[-1]
+    for sample in reversed(samples):
+        if sample["segment"] != first["segment"] or sample["as_of"] < cutoff:
+            break
+        if sample["as_of"] < first["as_of"]:
+            first = sample
+    span = latest - timestamp(first["as_of"])
+    if span < MIN_RATE_SPAN:
+        return "insufficient_data", None
+    return "measured", (used - first["used_percent"]) * 3600 / span
+
+
+def apply_burn(row, samples, now):
+    reset = timestamp(row["resets_at"]) if row["resets_at"] else None
+    if reset is not None:
+        row["resets_in_seconds"] = max(0, math.ceil(reset - now))
+    status, rate = recent_rate(row, samples, now, reset)
+    eta = risk = None
+    if row["state"] == "out":
+        eta = 0
+        risk = reset > now if reset is not None else None
+    elif rate is not None:
+        if reset is not None:
+            risk = False
+        if rate > 0:
+            depletion = timestamp(row["as_of"]) + (100 - row["used_percent"]) * 3600 / rate
+            if math.isfinite(depletion):
+                eta = max(0, math.ceil(depletion - now))
+            if reset is not None:
+                risk = depletion < reset
+    row.update(burn_status=status, burn_rate_pph=rate, runs_out_in_seconds=eta,
+               runs_out_before_reset=risk)
+
+
+def collect_snapshot(provider=None, refresh=False, home=None, full_history=True):
     home = Path.home() if home is None else home
     now = time.time()
     readers = {
@@ -391,13 +520,44 @@ def collect_usage(provider=None, refresh=False, home=None):
         "Antigravity": lambda: read_antigravity(home, refresh),
     }
     rows = []
-    for name in PROVIDERS if provider is None else (provider_name(provider),):
+    selected = provider_name(provider) if provider is not None else None
+    for name in (selected,) if selected else PROVIDERS:
         try:
             rows.extend(readers[name]())
         except (OSError, ValueError, RecursionError) as error:
             rows.extend(source_error(name, now, str(error)))
     apply_bars(rows, home / ".config/ai-usage-meter/config.json")
-    return rows
+    now = time.time()
+    try:
+        groups = record_history(home, rows, now, full_history, selected)
+    except (OSError, sqlite3.Error) as error:
+        groups = {}
+        for row in rows:
+            add_note(row, f"History unavailable: {error}")
+    for row in rows:
+        apply_burn(row, groups.get(tuple(row[k] for k in ALLOWANCE_KEY), []), now)
+    return {"refreshed_at": utc_iso(now), "pools": rows, "history": export_history(groups)}
+
+
+def collect_usage(provider=None, refresh=False, home=None):
+    return collect_snapshot(provider, refresh, home, full_history=False)["pools"]
+
+
+def burn_text(row):
+    rate = row["burn_rate_pph"]
+    label = {"unknown": "reading unknown", "stale": "reading stale",
+             "insufficient_data": "too little data"}.get(row["burn_status"])
+    parts = [f"burn rate unavailable ({label})" if rate is None else f"{rate:.2f} pp/h"]
+    eta = row["runs_out_in_seconds"]
+    if row["state"] == "out":
+        parts.append("already out")
+    elif eta is not None:
+        parts.append("runs out " + ("now" if eta == 0 else f"in {age_text(eta)}"))
+        if row["runs_out_before_reset"]:
+            parts.append("before reset")
+    elif rate == 0:
+        parts.append("no depletion at this rate")
+    return ", ".join(parts)
 
 
 def percent_text(value):
@@ -434,13 +594,13 @@ def format_table(rows):
 
 
 def menu_title(rows):
-    rank = {"unknown": 0, "ok": 1, "low": 2, "out": 3}
     segments = []
     for provider in PROVIDERS:
         candidates = [row for row in rows if row["provider"] == provider]
         if not candidates:
             continue
-        worst = max(candidates, key=lambda row: (rank[row["state"]], row["used_percent"] or 0))
+        worst = max(candidates, key=lambda row: (row["state"] == "out",
+                    -1 if row["used_percent"] is None else row["used_percent"]))
         label = {"Gemini Models": "Gemini", "Claude and GPT models": "Claude/GPT"}.get(
             worst["pool"], provider)
         segments.append(f"{label} {percent_text(worst['used_percent'])}")
@@ -451,9 +611,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     formats = parser.add_mutually_exclusive_group()
     formats.add_argument("--json", action="store_true")
+    formats.add_argument("--history", action="store_true", help="export retained history without polling")
+    formats.add_argument("--snapshot", action="store_true", help="refresh pools and include chart history")
     formats.add_argument("--menubar", action="store_true")
     parser.add_argument("--refresh", action="store_true", help="bypass the Antigravity cache")
     args = parser.parse_args()
+    if args.history:
+        try:
+            print(json.dumps(read_history(Path.home(), time.time()), allow_nan=False))
+        except (sqlite3.Error, OSError) as error:
+            parser.exit(1, f"History unavailable: {error}\n")
+        return
+    if args.snapshot:
+        print(json.dumps(collect_snapshot(refresh=args.refresh), allow_nan=False))
+        return
     rows = collect_usage(refresh=args.refresh)
     if args.json:
         print(json.dumps(rows, ensure_ascii=False, allow_nan=False))

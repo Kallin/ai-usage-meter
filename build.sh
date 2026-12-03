@@ -9,8 +9,8 @@ module_cache="$build_dir/module-cache"
 mkdir -p "$module_cache" "$build_dir/tmp" "$contents/MacOS" "$contents/Resources"
 
 TMPDIR="$build_dir/tmp" CLANG_MODULE_CACHE_PATH="$module_cache" SWIFT_MODULE_CACHE_PATH="$module_cache" \
-    swiftc -j 1 -module-cache-path "$module_cache" -framework AppKit \
-    -o "$contents/MacOS/AIUsageMeter" "$project_dir/MenuBar.swift"
+    swiftc -j 1 -target "$(uname -m)-apple-macos13.0" -module-cache-path "$module_cache" -framework AppKit -framework SwiftUI -framework Charts \
+    -o "$contents/MacOS/AIUsageMeter" MenuBar.swift UsageModel.swift Capsule.swift Popover.swift Preview.swift
 cp "$project_dir/usage.py" "$contents/Resources/usage.py"
 
 cat > "$contents/Info.plist" <<'PLIST'
@@ -27,7 +27,11 @@ cat > "$contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleVersion</key>
-    <string>1.0</string>
+    <string>2.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>2.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
 </dict>

@@ -285,6 +285,7 @@ class EntrypointTests(FixtureHome):
         self.assertEqual(set(data[0]), {
             "provider", "pool", "window", "used_percent", "remaining_percent",
             "resets_at", "resets_in_seconds", "as_of", "state", "note",
+            "burn_rate_pph", "burn_status", "runs_out_in_seconds", "runs_out_before_reset",
         })
         title = self.run_script("usage.py", "--menubar").stdout
         self.assertEqual(title, "Claude 85% · ChatGPT 11% · Gemini 100%\n")
