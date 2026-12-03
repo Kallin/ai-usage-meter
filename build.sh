@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")"
+project_dir=$(pwd -P)
+build_dir="$project_dir/build"
+contents="$build_dir/AI Usage Meter.app/Contents"
+module_cache="$build_dir/module-cache"
+mkdir -p "$module_cache" "$build_dir/tmp" "$contents/MacOS" "$contents/Resources"
+
+TMPDIR="$build_dir/tmp" CLANG_MODULE_CACHE_PATH="$module_cache" SWIFT_MODULE_CACHE_PATH="$module_cache" \
+    swiftc -j 1 -module-cache-path "$module_cache" -framework AppKit \
+    -o "$contents/MacOS/AIUsageMeter" "$project_dir/MenuBar.swift"
+cp "$project_dir/usage.py" "$contents/Resources/usage.py"
+
+cat > "$contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>AIUsageMeter</string>
+    <key>CFBundleIdentifier</key>
+    <string>local.ai-usage-meter</string>
+    <key>CFBundleName</key>
+    <string>AI Usage Meter</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleVersion</key>
+    <string>1.0</string>
+    <key>LSUIElement</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+
+printf 'Built %s\n' "$build_dir/AI Usage Meter.app"
