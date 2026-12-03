@@ -1,0 +1,338 @@
+{
+  "refreshed_at": "2026-12-03T23:10:00Z",
+  "pools": [
+    {
+      "provider": "Claude",
+      "pool": "All models",
+      "window": "weekly",
+      "used_percent": 87,
+      "remaining_percent": 13,
+      "resets_at": "2026-12-07T17:00:00Z",
+      "resets_in_seconds": 323400,
+      "as_of": "2026-12-03T23:10:00Z",
+      "state": "low",
+      "note": null,
+      "burn_status": "measured",
+      "burn_rate_pph": 0.0,
+      "runs_out_in_seconds": 561600,
+      "runs_out_before_reset": false,
+      "projection_rate_pph": 0.08333333333333333,
+      "projection_window_hours": 24,
+      "at_risk": false,
+      "at_risk_reason": "at this pace, out in about 7 days, resets Monday at 12:00",
+      "menu_slot": 1
+    },
+    {
+      "provider": "Claude",
+      "pool": "Fable",
+      "window": "weekly",
+      "used_percent": 99,
+      "remaining_percent": 1,
+      "resets_at": "2026-12-07T17:00:00Z",
+      "resets_in_seconds": 323400,
+      "as_of": "2026-12-03T23:10:00Z",
+      "state": "low",
+      "note": null,
+      "burn_status": "measured",
+      "burn_rate_pph": 0.0,
+      "runs_out_in_seconds": 32400,
+      "runs_out_before_reset": true,
+      "projection_rate_pph": 0.1111111111111111,
+      "projection_window_hours": 24,
+      "at_risk": true,
+      "at_risk_reason": "at this pace, out in about 9 h, before Monday’s 12:00 reset",
+      "menu_slot": 2
+    },
+    {
+      "provider": "ChatGPT",
+      "pool": "Codex",
+      "window": "weekly",
+      "used_percent": 13,
+      "remaining_percent": 87,
+      "resets_at": "2026-12-10T13:29:20Z",
+      "resets_in_seconds": 569960,
+      "as_of": "2026-12-03T23:10:00Z",
+      "state": "ok",
+      "note": null,
+      "burn_status": "measured",
+      "burn_rate_pph": 0.0,
+      "runs_out_in_seconds": 7516800,
+      "runs_out_before_reset": false,
+      "projection_rate_pph": 0.041666666666666664,
+      "projection_window_hours": 24,
+      "at_risk": false,
+      "at_risk_reason": "at this pace, out in about 87 days, resets Thursday at 08:29",
+      "menu_slot": 1
+    },
+    {
+      "provider": "Antigravity",
+      "pool": "Gemini Models",
+      "window": "weekly",
+      "used_percent": 54,
+      "remaining_percent": 46,
+      "resets_at": "2026-12-08T20:01:36Z",
+      "resets_in_seconds": 420696,
+      "as_of": "2026-12-03T23:10:00Z",
+      "state": "ok",
+      "note": null,
+      "burn_status": "measured",
+      "burn_rate_pph": 0.0,
+      "runs_out_in_seconds": 1987200,
+      "runs_out_before_reset": false,
+      "projection_rate_pph": 0.08333333333333333,
+      "projection_window_hours": 24,
+      "at_risk": false,
+      "at_risk_reason": "at this pace, out in about 23 days, resets Tuesday at 15:01",
+      "menu_slot": null
+    },
+    {
+      "provider": "Antigravity",
+      "pool": "Gemini Models",
+      "window": "five hour",
+      "used_percent": 100,
+      "remaining_percent": 0,
+      "resets_at": "2026-12-04T01:22:11Z",
+      "resets_in_seconds": 7931,
+      "as_of": "2026-12-03T23:10:00Z",
+      "state": "out",
+      "note": null,
+      "burn_status": "measured",
+      "burn_rate_pph": 36.0,
+      "runs_out_in_seconds": 0,
+      "runs_out_before_reset": true,
+      "projection_rate_pph": 36.0,
+      "projection_window_hours": 1,
+      "at_risk": false,
+      "at_risk_reason": "already out, resets Thursday at 20:22",
+      "menu_slot": 1
+    },
+    {
+      "provider": "Antigravity",
+      "pool": "Claude and GPT models",
+      "window": "weekly",
+      "used_percent": 8,
+      "remaining_percent": 92,
+      "resets_at": "2026-12-10T22:07:00Z",
+      "resets_in_seconds": 601020,
+      "as_of": "2026-12-03T23:10:00Z",
+      "state": "ok",
+      "note": null,
+      "burn_status": "measured",
+      "burn_rate_pph": 0.09999999999999966,
+      "runs_out_in_seconds": 3312000,
+      "runs_out_before_reset": false,
+      "projection_rate_pph": 0.1,
+      "projection_window_hours": 24,
+      "at_risk": false,
+      "at_risk_reason": "at this pace, out in about 38 days, resets Thursday at 17:07",
+      "menu_slot": null
+    },
+    {
+      "provider": "Antigravity",
+      "pool": "Claude and GPT models",
+      "window": "five hour",
+      "used_percent": 15,
+      "remaining_percent": 85,
+      "resets_at": "2026-12-04T03:07:00Z",
+      "resets_in_seconds": 14220,
+      "as_of": "2026-12-03T23:10:00Z",
+      "state": "ok",
+      "note": null,
+      "burn_status": "measured",
+      "burn_rate_pph": 15.0,
+      "runs_out_in_seconds": 20400,
+      "runs_out_before_reset": false,
+      "projection_rate_pph": 15.0,
+      "projection_window_hours": 1,
+      "at_risk": false,
+      "at_risk_reason": "at this pace, out in about 6 h, resets Thursday at 22:07",
+      "menu_slot": null
+    }
+  ],
+  "history": [
+    {
+      "provider": "Claude",
+      "pool": "All models",
+      "window": "weekly",
+      "samples": [
+        {
+          "as_of": "2026-12-02T23:10:00Z",
+          "used_percent": 85,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T05:10:00Z",
+          "used_percent": 85,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T15:10:00Z",
+          "used_percent": 86,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T22:10:00Z",
+          "used_percent": 87,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T23:10:00Z",
+          "used_percent": 87,
+          "segment": 0
+        }
+      ]
+    },
+    {
+      "provider": "Claude",
+      "pool": "Fable",
+      "window": "weekly",
+      "samples": [
+        {
+          "as_of": "2026-12-03T05:10:00Z",
+          "used_percent": 97,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T15:10:00Z",
+          "used_percent": 98,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T22:10:00Z",
+          "used_percent": 99,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T23:10:00Z",
+          "used_percent": 99,
+          "segment": 0
+        }
+      ]
+    },
+    {
+      "provider": "ChatGPT",
+      "pool": "Codex",
+      "window": "weekly",
+      "samples": [
+        {
+          "as_of": "2026-12-02T23:10:00Z",
+          "used_percent": 12,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T15:10:00Z",
+          "used_percent": 12,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T22:10:00Z",
+          "used_percent": 13,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T23:10:00Z",
+          "used_percent": 13,
+          "segment": 0
+        }
+      ]
+    },
+    {
+      "provider": "Antigravity",
+      "pool": "Gemini Models",
+      "window": "weekly",
+      "samples": [
+        {
+          "as_of": "2026-12-02T23:10:00Z",
+          "used_percent": 52,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T15:10:00Z",
+          "used_percent": 53,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T22:10:00Z",
+          "used_percent": 54,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T23:10:00Z",
+          "used_percent": 54,
+          "segment": 0
+        }
+      ]
+    },
+    {
+      "provider": "Antigravity",
+      "pool": "Gemini Models",
+      "window": "five hour",
+      "samples": [
+        {
+          "as_of": "2026-12-03T20:40:00Z",
+          "used_percent": 0,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T22:10:00Z",
+          "used_percent": 64,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T22:40:00Z",
+          "used_percent": 88,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T23:10:00Z",
+          "used_percent": 100,
+          "segment": 0
+        }
+      ]
+    },
+    {
+      "provider": "Antigravity",
+      "pool": "Claude and GPT models",
+      "window": "weekly",
+      "samples": [
+        {
+          "as_of": "2026-12-03T13:10:00Z",
+          "used_percent": 7,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T22:10:00Z",
+          "used_percent": 7.9,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T23:10:00Z",
+          "used_percent": 8,
+          "segment": 0
+        }
+      ]
+    },
+    {
+      "provider": "Antigravity",
+      "pool": "Claude and GPT models",
+      "window": "five hour",
+      "samples": [
+        {
+          "as_of": "2026-12-03T22:10:00Z",
+          "used_percent": 0,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T22:40:00Z",
+          "used_percent": 10,
+          "segment": 0
+        },
+        {
+          "as_of": "2026-12-03T23:10:00Z",
+          "used_percent": 15,
+          "segment": 0
+        }
+      ]
+    }
+  ]
+}

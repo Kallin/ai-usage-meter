@@ -98,6 +98,7 @@ private struct HistoryChart: View {
 
 private struct AllowanceView: View {
     let row: Pool
+    let featured: Bool
     let samples: [Sample]
     let now, refresh: Date
     let days: Int
@@ -111,6 +112,10 @@ private struct AllowanceView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(row.name).font(.system(size: 13, weight: .semibold))
+                        if let alert = row.alertLabel {
+                            Text(alert).font(.system(size: 10, weight: .bold))
+                                .padding(.horizontal, 4).background(t.track, in: Capsule())
+                        }
                         Spacer(minLength: 0)
                         Text(row.percentText).font(.system(size: 17, weight: .semibold))
                             .monospacedDigit().foregroundStyle(color)
@@ -129,15 +134,9 @@ private struct AllowanceView: View {
                 }
                 HistoryChart(samples: samples, end: refresh, days: days).frame(width: 150, height: 48)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                if row.runsOutBeforeReset == true && row.state != "out" {
-                    Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
-                }
-                Text([row.rateText, row.projection(now, since: refresh)]
-                    .compactMap { $0 }.joined(separator: "  ·  "))
-            }
-            .font(.system(size: 12, weight: row.runsOutBeforeReset == true ? .semibold : .regular))
-            .fixedSize(horizontal: false, vertical: true)
+            Text([row.rateText, row.projectionWindowHours == 24 ? row.forecastPace : nil,
+                  featured ? nil : row.projection(now, since: refresh)].compactMap { $0 }.joined(separator: "  ·  "))
+                .font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
             if let note = row.note {
                 Text(note).font(.system(size: 11)).foregroundStyle(t.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -151,6 +150,7 @@ private struct ProviderCard: View {
     let provider: String
     let rows: [Pool]
     let snapshot: Snapshot
+    let firstRisk: Pool?
     let icon: NSImage?
     let now: Date
     let days: Int
@@ -163,10 +163,23 @@ private struct ProviderCard: View {
                 ProviderIcon(provider: provider, image: icon, size: 21)
                 Text(provider).font(.system(size: 15, weight: .bold))
             }
+            if let risk = firstRisk, let reason = risk.atRiskReason {
+                let message = "\(risk.name) · \(reason)"
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityLabel("At risk")
+                    Text(message).lineLimit(1).minimumScaleFactor(0.85)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .background(t.track, in: RoundedRectangle(cornerRadius: 5))
+                .help(message)
+            }
             ForEach(rows.indices, id: \.self) { index in
                 if index != 0 { Rectangle().fill(t.line).frame(height: 0.6) }
                 let row = rows[index]
-                AllowanceView(row: row, samples: snapshot.samples(for: row),
+                AllowanceView(row: row, featured: row.pool == firstRisk?.pool && row.window == firstRisk?.window,
+                              samples: snapshot.samples(for: row),
                               now: now, refresh: snapshot.refreshedAt, days: days)
             }
         }
@@ -259,10 +272,15 @@ struct MeterPanel: View {
                 Text(error).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
             }
             if let snapshot {
-                ForEach(providers, id: \.self) { provider in
+                let risks = snapshot.risks
+                let order = (risks.map(\.provider) + providers).reduce(into: [String]()) { names, name in
+                    if !names.contains(name) { names.append(name) }
+                }
+                ForEach(order, id: \.self) { provider in
                     let rows = snapshot.pools.filter { $0.provider == provider }
                     if !rows.isEmpty {
                         ProviderCard(provider: provider, rows: rows, snapshot: snapshot,
+                                     firstRisk: risks.first { $0.provider == provider },
                                      icon: icons[provider], now: now, days: days)
                     }
                 }

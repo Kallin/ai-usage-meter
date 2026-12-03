@@ -14,6 +14,18 @@ PROJECT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).with_name("fixtures")
 NOW = 1796325000
 SAMPLE = (FIXTURES / "antigravity.tsv").read_text(encoding="utf-8")
+CLAUDE_REPORT = (FIXTURES / "claude-usage.txt").read_text(encoding="utf-8")
+FAKE_CLAUDE = """#!/usr/bin/python3
+import os
+from pathlib import Path
+import sys
+
+if sys.argv[1:] != ["-p", "/usage", "--output-format", "text"] or Path.cwd() != Path("/"):
+    sys.exit(81)
+if not os.path.samestat(os.fstat(0), os.stat("/dev/null")):
+    sys.exit(82)
+print(Path(os.environ["AI_USAGE_TEST_CLAUDE_REPORT"]).read_text(encoding="utf-8"), end="")
+"""
 FAKE_AGY = """#!/usr/bin/python3
 import os
 from pathlib import Path
@@ -54,6 +66,12 @@ class FixtureHome(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.home = Path(temporary.name)
         self.claude = self.home / ".claude/usage-meter.json"
+        self.claude_command = self.home / "fake claude"
+        self.claude_report = self.home / "usage report"
+        env = patch.dict(os.environ, {usage.CLAUDE_COMMAND_ENV: str(self.claude_command),
+                                      "AI_USAGE_TEST_CLAUDE_REPORT": str(self.claude_report)})
+        env.start()
+        self.addCleanup(env.stop)
         self.sessions = self.home / ".codex/sessions"
         self.calls = self.home / "agy-calls"
         self.cache = self.home / ".cache/ai-usage-meter/antigravity.json"
@@ -70,6 +88,11 @@ class FixtureHome(unittest.TestCase):
     def install_claude(self):
         self.claude.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(FIXTURES / "claude.json", self.claude)
+
+    def install_claude_command(self):
+        self.claude_report.write_text(CLAUDE_REPORT, encoding="utf-8")
+        self.claude_command.write_text(FAKE_CLAUDE, encoding="utf-8")
+        self.claude_command.chmod(0o700)
 
     def install_codex(self, name="usage", mtime=NOW - 10, contents=None):
         path = self.sessions / "2026/12/03" / (name + ".jsonl")
@@ -95,19 +118,17 @@ class FixtureHome(unittest.TestCase):
 class ClaudeTests(FixtureHome):
     def test_used_weekly_and_null_five_hour(self):
         self.install_claude()
-        weekly, five_hour = usage.read_claude(self.claude, NOW)
+        weekly, = usage.read_claude_hook(self.claude, NOW)
         self.assertEqual((weekly["used_percent"], weekly["remaining_percent"], weekly["state"]), (85, 15, "low"))
         self.assertEqual(weekly["as_of"], usage.utc_iso(1796324720))
         self.assertEqual(weekly["resets_in_seconds"], 1796662800 - NOW)
-        self.assertIsNone(five_hour["used_percent"])
-        self.assertIsNone(five_hour["resets_at"])
-        self.assertEqual(five_hour["state"], "unknown")
-        self.assertIn("null", five_hour["note"])
+        self.assertEqual(weekly["pool"], "All models")
 
     def test_missing_and_invalid_file(self):
         missing, = usage.collect_usage("Claude", home=self.home)
         self.assertEqual(missing["state"], "unknown")
         self.assertIn("usage-meter.json", missing["note"])
+        self.assertIn("Executable not found", missing["note"])
         self.install_claude()
         self.claude.write_text("{", encoding="utf-8")
         invalid, = usage.collect_usage("Claude", home=self.home)
@@ -117,14 +138,14 @@ class ClaudeTests(FixtureHome):
     def test_invalid_window_does_not_hide_sibling(self):
         self.install_claude()
         self.claude.write_text(json.dumps({"at": NOW, "seven_day": True, "five_hour": 44}), encoding="utf-8")
-        weekly, five_hour = usage.read_claude(self.claude, NOW)
+        weekly, five_hour = usage.read_claude_hook(self.claude, NOW)
         self.assertEqual(weekly["state"], "unknown")
         self.assertIn("percentage", weekly["note"])
         self.assertEqual(five_hour["state"], "ok")
 
     def test_stale_reading_keeps_its_timestamp(self):
         self.install_claude()
-        weekly, _ = usage.read_claude(self.claude, 1796662900)
+        weekly, = usage.read_claude_hook(self.claude, 1796662900)
         self.assertEqual(weekly["as_of"], usage.utc_iso(1796324720))
         self.assertEqual(weekly["resets_in_seconds"], 0)
         self.assertIn("passed", usage.reset_text(weekly))
@@ -134,11 +155,105 @@ class ClaudeTests(FixtureHome):
         config = self.home / ".config/ai-usage-meter/config.json"
         config.parent.mkdir(parents=True)
         config.write_text('{"bars":{"Claude":{"Claude":{"weekly":88}}}}', encoding="utf-8")
-        weekly, _ = usage.collect_usage("claude", home=self.home)
+        weekly, = usage.collect_usage("claude", home=self.home)
         self.assertEqual(weekly["state"], "ok")
         config.write_text('{"bars":{"Claude":{"Claude":{"weekly":85}}}}', encoding="utf-8")
-        weekly, _ = usage.collect_usage("claude", home=self.home)
+        weekly, = usage.collect_usage("claude", home=self.home)
         self.assertEqual(weekly["state"], "low")
+
+    def test_report_model_families_and_end_of_usage_section(self):
+        for heading in ("Usage tips", "Other information"):
+            rows = usage.parse_claude(CLAUDE_REPORT.replace("Usage tips", heading), NOW, NOW)
+            self.assertEqual([(r["pool"], r["window"], r["used_percent"]) for r in rows], [
+                ("All models", "weekly", 87), ("Fable", "weekly", 99), ("Other family", "weekly", 12)])
+            self.assertEqual(rows[1]["remaining_percent"], 1)
+            self.assertEqual(rows[1]["resets_at"], "2026-12-07T17:00:00Z")
+            self.assertEqual(rows[2]["resets_at"], "2026-12-07T19:00:00Z")
+
+    def test_session_and_five_hour_labels(self):
+        for label in ("Current session", "Current session (5-hour window)", "Current five-hour window",
+                      "Current 5 hour"):
+            report = f"{label}: 0% used · resets 1:15am (America/Toronto)\n\n" + CLAUDE_REPORT
+            row, *weekly = usage.parse_claude(report, NOW, NOW)
+            self.assertEqual(len(weekly), 3)
+            self.assertEqual((row["pool"], row["window"], row["used_percent"]), ("All models", "five hour", 0))
+            self.assertEqual(row["resets_at"], "2026-12-04T06:15:00Z")
+
+    def test_reset_year_and_daylight_saving(self):
+        for at, reset, expected in [
+            ("2026-12-31T20:00:00Z", "Jan 2 at 12am", "2027-01-02T05:00:00Z"),
+            ("2026-07-01T20:00:00Z", "Jul 3 at 12pm", "2026-07-03T16:00:00Z"),
+            ("2026-11-01T05:45:00Z", "1:30am", "2026-11-01T06:30:00Z"),
+        ]:
+            stamp = usage.timestamp(at)
+            line = f"Current week (Fable): 23.5% used · resets {reset} (America/Toronto)"
+            row, = usage.parse_claude(line, stamp, stamp + 366 * 86400)
+            self.assertEqual(row["resets_at"], expected)
+            self.assertEqual(row["as_of"], at)
+
+    def test_missing_command_uses_hook(self):
+        self.install_claude()
+        row, = usage.collect_usage("Claude", home=self.home)
+        self.assertEqual(row["used_percent"], 85)
+        self.assertIn("Hook fallback", row["note"])
+        self.assertIn("Executable not found", row["note"])
+
+    def test_hook_cross_check_and_supplemental_session(self):
+        self.install_claude_command()
+        self.install_claude()
+        hook = json.loads(self.claude.read_text())
+        hook["five_hour"] = 0
+        self.claude.write_text(json.dumps(hook))
+        weekly, family, other, session = usage.collect_usage("Claude", home=self.home)
+        self.assertEqual(weekly["used_percent"], 87)
+        self.assertIn("85%", weekly["note"])
+        self.assertIn(usage.utc_iso(hook["at"]), weekly["note"])
+        self.assertIsNone(family["note"])
+        self.assertEqual((session["window"], session["used_percent"], session["as_of"]),
+                         ("five hour", 0, usage.utc_iso(hook["at"])))
+        report = "Current session: 8% used · resets 4pm (America/Toronto)\n" + CLAUDE_REPORT
+        self.claude_report.write_text(report)
+        rows = usage.collect_usage("Claude", refresh=True, home=self.home)
+        self.assertEqual([r["used_percent"] for r in rows if r["window"] == "five hour"], [8])
+
+    def test_cache_expiry_force_refresh_and_command_disappearance(self):
+        self.install_claude_command()
+        with patch.object(usage.time, "time", return_value=NOW) as clock:
+            first = usage.collect_usage("Claude", home=self.home)
+            self.claude_report.write_text(CLAUDE_REPORT.replace("99%", "98%"))
+            clock.return_value = NOW + 299
+            self.assertEqual(usage.collect_usage("Claude", home=self.home)[1]["used_percent"], 99)
+            clock.return_value = NOW + 300
+            updated = usage.collect_usage("Claude", home=self.home)
+            self.assertEqual(updated[1]["used_percent"], 98)
+            self.assertNotEqual(first[1]["as_of"], updated[1]["as_of"])
+            self.claude_report.write_text(CLAUDE_REPORT.replace("99%", "97%"))
+            self.assertEqual(usage.collect_usage("Claude", refresh=True, home=self.home)[1]["used_percent"], 97)
+            self.claude_command.unlink()
+            clock.return_value = NOW + 1200
+            cached = usage.collect_usage("Claude", home=self.home)
+            self.assertEqual([r["used_percent"] for r in cached], [87, 97, 12])
+            for row in cached:
+                self.assertEqual(row["as_of"], usage.utc_iso(NOW + 300))
+                self.assertIn("15 min old", row["note"])
+
+    def test_invalid_report_keeps_good_family_readings(self):
+        self.install_claude_command()
+        usage.collect_usage("Claude", home=self.home)
+        for bad in ("Usage tips\n" + CLAUDE_REPORT, CLAUDE_REPORT.replace("99%", "101%"),
+                    CLAUDE_REPORT.replace("(Fable):", "(Fable)"), CLAUDE_REPORT.replace("99% used", "unknown"),
+                    CLAUDE_REPORT.replace("Asia/Kolkata", "Nonesuch")):
+            self.claude_report.write_text(bad)
+            rows = usage.collect_usage("Claude", refresh=True, home=self.home)
+            self.assertEqual(len(rows), 3)
+            self.assertIn("Refresh failed", rows[1]["note"])
+
+    def test_command_timeout(self):
+        self.install_claude_command()
+        with patch.object(usage.subprocess, "run", side_effect=subprocess.TimeoutExpired("claude", 30)) as run:
+            row, = usage.collect_usage("Claude", home=self.home)
+        self.assertEqual(run.call_args.kwargs["timeout"], 30)
+        self.assertIn("timed out after 30 seconds", row["note"])
 
 
 class CodexTests(FixtureHome):
@@ -277,22 +392,52 @@ class AntigravityTests(FixtureHome):
 
 
 class EntrypointTests(FixtureHome):
+    def test_menu_selection_for_multiple_families_and_a_hidden_session(self):
+        report = (CLAUDE_REPORT.replace("99% used", "81% used").replace("12% used", "92% used")
+                  .replace("Usage tips", "Current session: 97% used · resets tomorrow at 2pm (America/Toronto)\nUsage tips"))
+        self.install_claude_command()
+        self.claude_report.write_text(report)
+        with patch.object(usage.time, "time", return_value=NOW):
+            rows = usage.collect_usage("Claude", home=self.home)
+            self.assertEqual(usage.menu_title(rows), "Claude All models 87% / Other family 92% !")
+            self.assertEqual(sum(r["menu_slot"] is not None for r in rows), 2)
+            self.claude_report.write_text(report.replace("92% used", "22% used"))
+            rows = usage.collect_usage("Claude", refresh=True, home=self.home)
+            self.assertEqual(usage.menu_title(rows), "Claude All models 87% / Fable 81% / All models (five hour) !")
+
+    def test_single_gauge_shows_at_risk_then_out_then_highest_used(self):
+        rows = usage.parse_antigravity(SAMPLE.replace("92%", "9%"), NOW, NOW)
+        for row in rows:
+            usage.apply_burn(row, [], NOW)
+        usage.assign_menu_slots(rows)
+        self.assertEqual(usage.menu_title(rows), "Claude/GPT 91% !")
+        usage.assign_menu_slots(rows[:2])
+        self.assertEqual(usage.menu_title(rows[:2]), "Gemini 100% out")
+        rows = usage.parse_antigravity(SAMPLE.replace("0%\t", "30%\t"), NOW, NOW)
+        for row in rows:
+            usage.apply_burn(row, [], NOW)
+        usage.assign_menu_slots(rows)
+        self.assertEqual(usage.menu_title(rows), "Gemini 70%")
+
     def test_cli_json_table_and_title(self):
         self.install_claude()
+        self.install_claude_command()
         self.install_codex()
         data = json.loads(self.run_script("usage.py", "--json").stdout)
-        self.assertEqual(len(data), 7)
+        self.assertEqual(len(data), 8)
         self.assertEqual(set(data[0]), {
             "provider", "pool", "window", "used_percent", "remaining_percent",
             "resets_at", "resets_in_seconds", "as_of", "state", "note",
             "burn_rate_pph", "burn_status", "runs_out_in_seconds", "runs_out_before_reset",
+            "projection_rate_pph", "projection_window_hours", "at_risk", "at_risk_reason", "menu_slot",
         })
         title = self.run_script("usage.py", "--menubar").stdout
-        self.assertEqual(title, "Claude 85% · ChatGPT 11% · Gemini 100%\n")
+        self.assertEqual(title, "Claude All models 87% / Fable 99% ! · ChatGPT 11% · Gemini 100% out\n")
         table = self.run_script("usage.py").stdout.splitlines()
-        self.assertEqual(len(table), 8)
+        self.assertEqual(len(table), 9)
         self.assertIn("Provider", table[0])
         self.assertIn("Reset", table[0])
+        self.assertIn("At risk · 99% used", "\n".join(table))
         self.assertIn("Claude and GPT models", table[-1])
         self.assertEqual(self.count_calls(), 1)
 
@@ -300,5 +445,5 @@ class EntrypointTests(FixtureHome):
         self.install_claude()
         with patch.dict(os.environ, {usage.AGY_COMMAND_ENV: str(self.home / "missing-agy")}):
             rows = usage.collect_usage(home=self.home)
-        self.assertEqual([row["state"] for row in rows], ["low", "unknown", "unknown", "unknown"])
+        self.assertEqual([row["state"] for row in rows], ["low", "unknown", "unknown"])
         self.assertIn("Executable not found", rows[-1]["note"])

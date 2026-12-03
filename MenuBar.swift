@@ -47,7 +47,7 @@ private final class MeterState: ObservableObject {
         let lines = snapshot.pools.map { row in
             [row.provider, row.pool, row.window, row.percentText + " used", row.resetText(now),
              row.ageText(now), row.rateText, row.projection(now, since: snapshot.refreshedAt),
-             row.state, row.note].compactMap { $0 }.joined(separator: " · ")
+             row.alertLabel ?? row.state, row.note].compactMap { $0 }.joined(separator: " · ")
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
@@ -148,8 +148,10 @@ private final class MenuBar: NSObject, NSApplicationDelegate {
             host = view
         }
         status.length = ceil(view.fittingSize.width) + 4
-        let summary = rows.map { "\($0.provider) \($0.name): \($0.percentText), \($0.rateText)" }
-                          .joined(separator: "\n")
+        let summary = rows.map { row in
+            ["\(row.provider) \(row.name)", row.percentText, row.alertLabel, row.rateText, row.atRiskReason]
+                .compactMap { $0 }.joined(separator: " · ")
+        }.joined(separator: "\n")
         button.toolTip = summary
         button.setAccessibilityLabel(summary.isEmpty ? "AI Usage Meter" : summary)
     }

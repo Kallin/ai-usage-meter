@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 private func savePNG<V: View>(_ view: V, scheme: ColorScheme, to url: URL) throws {
     let content = view.environment(\.colorScheme, scheme)
         .environment(\.locale, Locale(identifier: "en_US"))
-        .environment(\.timeZone, TimeZone(secondsFromGMT: 0)!)
+        .environment(\.timeZone, TimeZone(identifier: "America/Toronto")!)
     let renderer = ImageRenderer(content: content)
     renderer.scale = 2
     guard let cgImage = renderer.cgImage,
@@ -31,6 +31,8 @@ func renderPreviews(_ args: [String]) throws {
         // Monograms keep exported previews independent of installed apps and brand artwork.
         let capsule = MeterCapsule(pools: snapshot.pools, icons: [:], compact: false)
         try savePNG(capsule, scheme: scheme, to: dir.appendingPathComponent("menubar-\(name).png"))
+        let compact = MeterCapsule(pools: snapshot.pools, icons: [:], compact: true)
+        try savePNG(compact, scheme: scheme, to: dir.appendingPathComponent("menubar-compact-\(name).png"))
         let panel = MeterPanel(snapshot: snapshot, now: snapshot.refreshedAt, icons: [:],
                                reading: false, error: nil, fullHeight: true, compact: .constant(false),
                                days: .constant(1), refresh: {}, copy: {}, quit: {})

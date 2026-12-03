@@ -13,12 +13,15 @@ import subprocess
 import tempfile
 import time
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 PROVIDERS = ("Claude", "ChatGPT", "Antigravity")
 AGY_POOLS = ("Gemini Models", "Claude and GPT models")
 AGY_WINDOWS = {"Weekly Limit Remaining": "weekly", "Five Hour Limit Remaining": "five hour"}
 AGY_COMMAND_ENV = "AI_USAGE_METER_AGY_COMMAND"
+CLAUDE_COMMAND_ENV = "AI_USAGE_METER_CLAUDE_COMMAND"
+ALL_MODELS = "All models"
 CACHE_SECONDS = 300
 RATE_LIMIT_KEY = re.compile(rb'(?<!\\)"rate_limits"')
 SCAN_BLOCK = 64 * 1024
@@ -74,7 +77,7 @@ def source_error(provider, now, message):
     return [pool_row(provider, provider, "unknown", now, note=message)]
 
 
-def read_claude(path, now):
+def read_claude_hook(path, now):
     with path.open(encoding="utf-8") as file:
         data = json.load(file)
     if not isinstance(data, dict):
@@ -84,17 +87,96 @@ def read_claude(path, now):
     for field, window in (("seven_day", "weekly"), ("five_hour", "five hour")):
         try:
             used = data.get(field)
+            if field == "five_hour" and used is None:
+                continue
             if used is not None:
                 used = percent(used)
             reset = data.get(field + "_resets_at")
             if reset is not None:
                 reset = epoch(reset)
             note = None if used is not None else f"{field} is missing or null"
-            rows.append(pool_row("Claude", "Claude", window, now, used=used,
+            rows.append(pool_row("Claude", ALL_MODELS, window, now, used=used,
                                  reset=reset, as_of=as_of, note=note))
         except ValueError as error:
-            rows.append(pool_row("Claude", "Claude", window, now, as_of=as_of,
+            rows.append(pool_row("Claude", ALL_MODELS, window, now, as_of=as_of,
                                  note=f"{field}: {error}"))
+    return rows
+
+
+FIVE_HOUR = r"(?:five|5)[\s‑-]*(?:hours?|h)(?:\s+(?:window|limit|session))?"
+CLAUDE_WINDOW = re.compile(
+    rf"Current\s+(week|session|{FIVE_HOUR})\b", re.I)
+CLAUDE_USAGE = re.compile(
+    r"(?:\s*\((?P<pool>[^()]+)\))?\s*:\s*(?P<used>\d+(?:\.\d+)?)%\s+used\s*·\s*resets\s+(?P<reset>.+)", re.I)
+CLAUDE_RESET = re.compile(
+    r"(?:(?:(?P<month>[A-Za-z]+)\s+(?P<day>\d{1,2})|(?P<relative>today|tomorrow))\s+at\s+)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<period>am|pm)\s*\((?P<zone>[^()]+)\)", re.I)
+
+
+def claude_reset(text, as_of):
+    match = CLAUDE_RESET.fullmatch(text)
+    if not match:
+        raise ValueError("Unrecognized Claude reset time")
+    try:
+        zone = ZoneInfo(match["zone"].strip())
+    except ZoneInfoNotFoundError as error:
+        raise ValueError("Unknown Claude reset time zone") from error
+    local = datetime.fromtimestamp(as_of, zone)
+    hour = int(match["hour"])
+    if not 1 <= hour <= 12:
+        raise ValueError("Invalid Claude reset hour")
+    hour = hour % 12 + (12 if match["period"].lower() == "pm" else 0)
+    reset = local.replace(hour=hour, minute=int(match["minute"] or 0), second=0, microsecond=0, fold=0)
+    if match["month"]:
+        name = match["month"]
+        month = datetime.strptime(name, "%b" if len(name) == 3 else "%B").month
+        # A weekly reset near New Year may be in the adjacent calendar year.
+        year = local.year
+        if local.month == 12 and month == 1:
+            year += 1
+        elif local.month == 1 and month == 12:
+            year -= 1
+        reset = reset.replace(year=year, month=month, day=int(match["day"]))
+    elif (match["relative"] or "").lower() == "tomorrow":
+        reset += timedelta(days=1)
+    # An hour occurs twice when daylight saving time ends. Use its next occurrence.
+    if reset.timestamp() < as_of <= reset.replace(fold=1).timestamp():
+        reset = reset.replace(fold=1)
+    elif not match["month"] and not match["relative"] and reset.timestamp() < as_of:
+        reset += timedelta(days=1)
+    return reset.timestamp()
+
+
+def parse_claude(output, as_of, now):
+    rows = []
+    seen = set()
+    for line in output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if re.match(r"(?:usage\s+)?tips\b", line, re.I):
+            break
+        label = CLAUDE_WINDOW.match(line)
+        if not label:
+            if rows:
+                break
+            continue
+        reading = CLAUDE_USAGE.fullmatch(line[label.end():])
+        if not reading:
+            raise ValueError("Invalid Claude usage row")
+        window = "weekly" if label[1].lower() == "week" else "five hour"
+        pool = (reading["pool"] or ALL_MODELS).strip()
+        if pool.casefold() == ALL_MODELS.casefold() or (
+                window == "five hour" and re.fullmatch(FIVE_HOUR, pool, re.I)):
+            pool = ALL_MODELS
+        key = (pool.casefold(), window)
+        if key in seen:
+            raise ValueError(f"Duplicate Claude usage row for {pool} ({window})")
+        seen.add(key)
+        rows.append(pool_row("Claude", pool, window, now, used=percent(float(reading["used"])),
+                             reset=claude_reset(reading["reset"], as_of), as_of=as_of))
+    if not rows:
+        raise ValueError("No current allowances in Claude usage report")
     return rows
 
 
@@ -258,19 +340,26 @@ def parse_antigravity(output, as_of, now):
     return rows
 
 
-def run_antigravity(home):
+def run_usage_command(home, name, arguments, timeout):
     path = os.pathsep.join((os.environ.get("PATH", os.defpath), str(home / ".local/bin"),
                             "/opt/homebrew/bin", "/usr/local/bin"))
-    name = os.environ.get(AGY_COMMAND_ENV, "agy")
     command = shutil.which(name, path=path)
     if not command:
         raise ValueError(f"Executable not found: {name}")
-    result = subprocess.run([os.path.abspath(command), "-p", "/usage", "--print-timeout", "40s"],
+    result = subprocess.run([os.path.abspath(command), "-p", "/usage", *arguments],
                             cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, timeout=45, encoding="utf-8")
+                            stderr=subprocess.DEVNULL, timeout=timeout, encoding="utf-8")
     if result.returncode:
         raise ValueError(f"Command exited with status {result.returncode}")
     return result.stdout
+
+
+def run_antigravity(home):
+    return run_usage_command(home, os.environ.get(AGY_COMMAND_ENV, "agy"), ["--print-timeout", "40s"], 45)
+
+
+def run_claude(home):
+    return run_usage_command(home, os.environ.get(CLAUDE_COMMAND_ENV, "claude"), ["--output-format", "text"], 30)
 
 
 def age_text(seconds):
@@ -283,7 +372,7 @@ def age_text(seconds):
 
 def write_cache(path, at, output):
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                     prefix=".antigravity-", delete=False) as file:
+                                     prefix=f".{path.stem}-", delete=False) as file:
         temporary = Path(file.name)
         try:
             json.dump({"at": at, "output": output}, file)
@@ -293,7 +382,8 @@ def write_cache(path, at, output):
             temporary.unlink(missing_ok=True)
 
 
-def refresh_antigravity(home, now, path, refresh):
+def refresh_command(home, provider, run, parse, path, refresh):
+    now = time.time()
     cached = None
     cache_error = None
     if path is not None:
@@ -303,7 +393,7 @@ def refresh_antigravity(home, now, path, refresh):
             if not isinstance(data, dict) or not isinstance(data.get("output"), str):
                 raise ValueError("invalid cache format")
             at = epoch(data.get("at"))
-            cached = parse_antigravity(data["output"], at, now)
+            cached = parse(data["output"], at, now)
             if not refresh and 0 <= now - at < CACHE_SECONDS:
                 return cached
         except FileNotFoundError:
@@ -312,17 +402,17 @@ def refresh_antigravity(home, now, path, refresh):
             cache_error = f"Cache unreadable: {error}"
 
     try:
-        output = run_antigravity(home)
+        output = run(home)
         observed = time.time()
-        rows = parse_antigravity(output, observed, observed)
+        rows = parse(output, observed, observed)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        message = ("Command timed out after 45 seconds" if isinstance(error, subprocess.TimeoutExpired)
+        message = (f"Command timed out after {error.timeout} seconds" if isinstance(error, subprocess.TimeoutExpired)
                    else str(error))
         if cached is None:
-            rows = source_error("Antigravity", now, message)
+            rows = source_error(provider, now, message)
         else:
             failed_at = time.time()
-            rows = parse_antigravity(data["output"], at, failed_at)
+            rows = cached
             for row in rows:
                 add_note(row, f"Refresh failed: {message}. Cached reading is {age_text(failed_at - at)} old")
         if cache_error:
@@ -339,18 +429,46 @@ def refresh_antigravity(home, now, path, refresh):
     return rows
 
 
-def read_antigravity(home, refresh):
+def cached_command(home, provider, run, parse, refresh):
     directory = home / ".cache/ai-usage-meter"
+    stem = provider.lower()
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        with (directory / "antigravity.lock").open("a") as lock:
+        with (directory / f"{stem}.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return refresh_antigravity(home, time.time(), directory / "antigravity.json", refresh)
+            return refresh_command(home, provider, run, parse, directory / f"{stem}.json", refresh)
     except OSError as error:
-        rows = refresh_antigravity(home, time.time(), None, refresh)
+        rows = refresh_command(home, provider, run, parse, None, refresh)
         for row in rows:
             add_note(row, f"Cache unavailable: {error}")
         return rows
+
+
+def read_claude(home, refresh):
+    rows = cached_command(home, "Claude", run_claude, parse_claude, refresh)
+    reported = {(r["pool"], r["window"]): r for r in rows if r["as_of"] is not None}
+    try:
+        hook = read_claude_hook(home / ".claude/usage-meter.json", time.time())
+    except (OSError, ValueError, RecursionError) as error:
+        if not reported:
+            add_note(rows[0], f"Hook unavailable: {error}")
+        return rows
+
+    if not reported:
+        for row in hook:
+            add_note(row, f"Hook fallback. Claude /usage unavailable: {rows[0]['note']}")
+        return hook
+
+    for row in hook:
+        if row["used_percent"] is None:
+            continue
+        primary = reported.get((ALL_MODELS, row["window"]))
+        if primary is None:
+            add_note(row, "From Claude usage hook")
+            rows.append(row)
+        elif row["window"] == "weekly" and primary["used_percent"] != row["used_percent"]:
+            add_note(primary, f"Hook reported {percent_text(row['used_percent'])} at {row['as_of']}")
+    return rows
 
 
 def apply_bars(rows, config_path):
@@ -370,7 +488,12 @@ def apply_bars(rows, config_path):
         if row["state"] not in ("ok", "low"):
             continue
         try:
-            pool = bars.get(row["provider"], {}).get(row["pool"], {})
+            provider_bars = bars.get(row["provider"], {})
+            pool = provider_bars.get(row["pool"], {})
+            # Version 2 keyed the all-models threshold by the provider name.
+            if (row["provider"] == "Claude" and row["pool"] == ALL_MODELS
+                    and isinstance(pool, dict) and row["window"] not in pool):
+                pool = provider_bars.get("Claude", {})
             bar = percent(pool.get(row["window"], 80))
             row["state"] = "low" if row["used_percent"] >= bar else "ok"
         except (AttributeError, ValueError) as error:
@@ -387,6 +510,8 @@ def provider_name(name):
 ALLOWANCE_KEY = ("provider", "pool", "window")
 RETENTION = 14 * 86400
 RATE_WINDOW = 3600
+WEEKLY_MIN_SPAN = 6 * 3600
+WEEKLY_LOOKBACK = 24 * RATE_WINDOW
 MIN_RATE_SPAN = 300
 MAX_READING_AGE = 900
 CREATE_SAMPLES = """
@@ -449,6 +574,9 @@ def record_history(home, rows, now, full, provider):
         db.execute(CREATE_SAMPLES)
         db.execute("CREATE INDEX IF NOT EXISTS by_reading ON samples(provider, pool, window, as_of)")
         db.execute("CREATE INDEX IF NOT EXISTS by_time ON samples(as_of)")
+        if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            db.execute("UPDATE samples SET pool=? WHERE provider='Claude' AND pool='Claude'", (ALL_MODELS,))
+            db.execute("PRAGMA user_version=1")
         db.execute("DELETE FROM samples WHERE as_of < ?", (cutoff,))
         for row in rows:
             stamp = row["as_of"]
@@ -461,10 +589,10 @@ def record_history(home, rows, now, full, provider):
             if last != (row["used_percent"],):
                 db.execute("INSERT INTO samples(provider,pool,window,as_of,used_percent) VALUES(?,?,?,?,?)",
                            identity + (row["used_percent"],))
-        return history_series(db, cutoff if full else utc_iso(now - RATE_WINDOW), provider)
+        return history_series(db, cutoff if full else utc_iso(now - WEEKLY_LOOKBACK), provider)
 
 
-def recent_rate(row, samples, now, reset):
+def recent_rate(row, samples, now, reset, lookback=RATE_WINDOW, min_span=MIN_RATE_SPAN):
     """Use distinct source times in the latest uninterrupted segment."""
     used, stamp = row["used_percent"], row["as_of"]
     if used is None or not stamp:
@@ -475,7 +603,7 @@ def recent_rate(row, samples, now, reset):
     if not samples or (samples[-1]["as_of"], samples[-1]["used_percent"]) != (stamp, used):
         return "insufficient_data", None
 
-    cutoff = utc_iso(now - RATE_WINDOW)
+    cutoff = utc_iso(now - lookback)
     # Walking backward selects the final correction at the oldest timestamp.
     first = samples[-1]
     for sample in reversed(samples):
@@ -484,9 +612,51 @@ def recent_rate(row, samples, now, reset):
         if sample["as_of"] < first["as_of"]:
             first = sample
     span = latest - timestamp(first["as_of"])
-    if span < MIN_RATE_SPAN:
+    if span < min_span:
         return "insufficient_data", None
     return "measured", (used - first["used_percent"]) * 3600 / span
+
+
+def forecast_duration(seconds):
+    if seconds == 0:
+        return "now"
+    if seconds < 60:
+        return "in under a minute"
+    unit, scale = ("min", 60) if seconds < 3600 else ("h", 3600)
+    if seconds >= 48 * 3600:
+        unit, scale = "days", 86400
+    return f"in about {int(seconds / scale + 0.5)} {unit}"
+
+
+def assess_risk(row):
+    """Return the decision and the same snapshot-time explanation for every client."""
+    reset = row["resets_at"]
+    if reset:
+        local = datetime.fromtimestamp(timestamp(reset))
+        when = local.strftime("%A at %H:%M")
+        reset_note = ("reset was " if row["resets_in_seconds"] == 0 else "resets ") + when
+    else:
+        reset_note = "reset unknown"
+    if row["state"] == "out":
+        return False, f"already out, {reset_note}"
+
+    eta = row["runs_out_in_seconds"]
+    if row["runs_out_before_reset"]:
+        return True, (f"at this pace, out {forecast_duration(eta)}, "
+                      f"before {local:%A}’s {local:%H:%M} reset")
+
+    high = row["used_percent"] is not None and row["used_percent"] >= 90
+    if eta is not None:
+        pace = f"at this pace, out {forecast_duration(eta)}"
+    elif row["projection_rate_pph"] == 0:
+        pace = "holding steady"
+    else:
+        pace = {"stale": "reading stale", "unknown": "usage unknown"}.get(
+            row["burn_status"], "too little history")
+    reason = f"{pace}, {reset_note}"
+    if high:
+        reason = f"{percent_text(row['used_percent'])} used, {reason}"
+    return high, reason
 
 
 def apply_burn(row, samples, now):
@@ -494,30 +664,39 @@ def apply_burn(row, samples, now):
     if reset is not None:
         row["resets_in_seconds"] = max(0, math.ceil(reset - now))
     status, rate = recent_rate(row, samples, now, reset)
-    eta = risk = None
+    pace = rate
+    hours = 1 if rate is not None else None
+    if row["window"] == "weekly":
+        # One busy hour says nothing about a week: no weekly projection until the
+        # readings span WEEKLY_MIN_SPAN. The hourly burn rate is still reported.
+        _, pace = recent_rate(row, samples, now, reset, WEEKLY_LOOKBACK, WEEKLY_MIN_SPAN)
+        hours = 24 if pace is not None else None
+    eta = before_reset = None
     if row["state"] == "out":
         eta = 0
-        risk = reset > now if reset is not None else None
-    elif rate is not None:
+        before_reset = reset > now if reset is not None else None
+    elif pace is not None:
         if reset is not None:
-            risk = False
-        if rate > 0:
-            depletion = timestamp(row["as_of"]) + (100 - row["used_percent"]) * 3600 / rate
+            before_reset = False
+        if pace > 0:
+            depletion = timestamp(row["as_of"]) + (100 - row["used_percent"]) * 3600 / pace
             if math.isfinite(depletion):
                 eta = max(0, math.ceil(depletion - now))
             if reset is not None:
-                risk = depletion < reset
+                before_reset = depletion < reset
     row.update(burn_status=status, burn_rate_pph=rate, runs_out_in_seconds=eta,
-               runs_out_before_reset=risk)
+               runs_out_before_reset=before_reset, projection_rate_pph=pace,
+               projection_window_hours=hours)
+    row["at_risk"], row["at_risk_reason"] = assess_risk(row)
 
 
 def collect_snapshot(provider=None, refresh=False, home=None, full_history=True):
     home = Path.home() if home is None else home
     now = time.time()
     readers = {
-        "Claude": lambda: read_claude(home / ".claude/usage-meter.json", now),
+        "Claude": lambda: read_claude(home, refresh),
         "ChatGPT": lambda: read_codex(home / ".codex/sessions", now),
-        "Antigravity": lambda: read_antigravity(home, refresh),
+        "Antigravity": lambda: cached_command(home, "Antigravity", run_antigravity, parse_antigravity, refresh),
     }
     rows = []
     selected = provider_name(provider) if provider is not None else None
@@ -536,6 +715,7 @@ def collect_snapshot(provider=None, refresh=False, home=None, full_history=True)
             add_note(row, f"History unavailable: {error}")
     for row in rows:
         apply_burn(row, groups.get(tuple(row[k] for k in ALLOWANCE_KEY), []), now)
+    assign_menu_slots(rows)
     return {"refreshed_at": utc_iso(now), "pools": rows, "history": export_history(groups)}
 
 
@@ -545,19 +725,8 @@ def collect_usage(provider=None, refresh=False, home=None):
 
 def burn_text(row):
     rate = row["burn_rate_pph"]
-    label = {"unknown": "reading unknown", "stale": "reading stale",
-             "insufficient_data": "too little data"}.get(row["burn_status"])
-    parts = [f"burn rate unavailable ({label})" if rate is None else f"{rate:.2f} pp/h"]
-    eta = row["runs_out_in_seconds"]
-    if row["state"] == "out":
-        parts.append("already out")
-    elif eta is not None:
-        parts.append("runs out " + ("now" if eta == 0 else f"in {age_text(eta)}"))
-        if row["runs_out_before_reset"]:
-            parts.append("before reset")
-    elif rate == 0:
-        parts.append("no depletion at this rate")
-    return ", ".join(parts)
+    recent = "hourly rate unavailable" if rate is None else f"{rate:.2f} points per hour over the last hour"
+    return f"{recent}, {row['at_risk_reason']}"
 
 
 def percent_text(value):
@@ -583,27 +752,60 @@ def row_age(row, now):
 
 def format_table(rows):
     now = time.time()
-    values = [("Provider", "Pool", "Window", "Used", "Left", "Reset", "Reading", "State", "Note")]
+    values = [("Provider", "Pool", "Window", "Used", "Left", "Reset", "Reading", "State", "Forecast", "Note")]
     for row in rows:
         values.append((row["provider"], row["pool"], row["window"],
                        percent_text(row["used_percent"]), percent_text(row["remaining_percent"]),
-                       reset_text(row), row_age(row, now), row["state"], row["note"] or ""))
+                       reset_text(row), row_age(row, now), row["state"],
+                       ("At risk · " if row["at_risk"] else "") + row["at_risk_reason"], row["note"] or ""))
     widths = [max(map(len, column)) for column in zip(*values)]
     return "\n".join("  ".join(value.ljust(width) for value, width in zip(line, widths)).rstrip()
                      for line in values)
 
 
-def menu_title(rows):
-    segments = []
+def assign_menu_slots(rows):
+    def priority(row):
+        projected = row["at_risk"] and row["runs_out_before_reset"]
+        return (row["at_risk"], row["state"] == "out",
+                -row["runs_out_in_seconds"] if projected else -math.inf,
+                row["used_percent"] if row["used_percent"] is not None else -1)
+
+    for row in rows:
+        row["menu_slot"] = None
     for provider in PROVIDERS:
         candidates = [row for row in rows if row["provider"] == provider]
         if not candidates:
             continue
-        worst = max(candidates, key=lambda row: (row["state"] == "out",
-                    -1 if row["used_percent"] is None else row["used_percent"]))
+        weekly = [r for r in candidates if r["window"] == "weekly"]
+        if provider == "Claude" and weekly:
+            groups = [[r for r in weekly if r["pool"] == ALL_MODELS],
+                      [r for r in weekly if r["pool"] != ALL_MODELS]]
+        else:
+            groups = [candidates]
+        for slot, group in enumerate(groups, 1):
+            if group:
+                max(group, key=priority)["menu_slot"] = slot
+
+
+def menu_title(rows):
+    segments = []
+    for provider in PROVIDERS:
+        gauges = sorted((r for r in rows if r["provider"] == provider and r["menu_slot"]),
+                        key=lambda r: r["menu_slot"])
+        if not gauges:
+            continue
+        worst = gauges[0]
         label = {"Gemini Models": "Gemini", "Claude and GPT models": "Claude/GPT"}.get(
             worst["pool"], provider)
-        segments.append(f"{label} {percent_text(worst['used_percent'])}")
+        values = []
+        for row in gauges:
+            name = row["pool"] + " " if provider == "Claude" and row["window"] == "weekly" else ""
+            mark = " out" if row["state"] == "out" else " !" if row["at_risk"] else ""
+            values.append(f"{name}{percent_text(row['used_percent'])}{mark}")
+        if provider == "Claude" and not any(r["at_risk"] for r in gauges):
+            hidden = [r for r in rows if r["provider"] == provider and r["at_risk"]]
+            values.extend(f"{r['pool']} ({r['window']}) !" for r in hidden)
+        segments.append(label + " " + " / ".join(values))
     return " · ".join(segments)
 
 
@@ -614,7 +816,7 @@ def main():
     formats.add_argument("--history", action="store_true", help="export retained history without polling")
     formats.add_argument("--snapshot", action="store_true", help="refresh pools and include chart history")
     formats.add_argument("--menubar", action="store_true")
-    parser.add_argument("--refresh", action="store_true", help="bypass the Antigravity cache")
+    parser.add_argument("--refresh", action="store_true", help="bypass the Claude and Antigravity caches")
     args = parser.parse_args()
     if args.history:
         try:

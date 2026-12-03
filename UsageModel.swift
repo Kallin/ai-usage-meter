@@ -7,12 +7,16 @@ struct Pool: Decodable {
     let provider, pool, window, state, burnStatus: String
     let usedPercent, burnRatePph, runsOutInSeconds: Double?
     let runsOutBeforeReset: Bool?
+    let atRisk: Bool?
+    let atRiskReason: String?
+    let menuSlot, projectionWindowHours: Int?
+    let projectionRatePph: Double?
     let resetsAt, asOf: Date?
     let note: String?
 
     var name: String {
         let label = window == "five hour" ? "5-hour" : window.capitalized
-        if provider == pool { return label }
+        if provider == pool && (provider != "Claude" || window == "unknown") { return label }
         return "\(pool) · \(label)"
     }
 
@@ -34,16 +38,17 @@ struct Pool: Decodable {
     var rateText: String {
         if let rate = burnRatePph {
             let value = rate == 0 ? "0" : rate.formatted(.number.precision(.significantDigits(1...2)))
-            return "\(value) pp/h"
+            return "Last hour · \(value) points/h"
         }
         switch burnStatus {
         case "stale": return "Rate unavailable · stale reading"
         case "unknown": return "Rate unavailable"
-        default: return "Too little rate data"
+        default: return "Last hour · too little history"
         }
     }
 
     func projection(_ now: Date, since refresh: Date) -> String? {
+        if let atRiskReason { return atRiskReason }
         if state == "out" { return "Allowance exhausted" }
         guard let eta = runsOutInSeconds else {
             return burnRatePph == 0 ? "No depletion at this rate" : nil
@@ -52,6 +57,21 @@ struct Pool: Decodable {
         if remaining <= 0 { return "Projected out now" }
         let estimate = "At this rate, out in " + duration(remaining)
         return runsOutBeforeReset == true ? estimate + " (before reset)" : estimate
+    }
+
+    var alertLabel: String? {
+        if state == "out" { return "Out" }
+        return atRisk == true ? "At risk" : nil
+    }
+
+    var riskETA: Double {
+        runsOutBeforeReset == true ? runsOutInSeconds ?? .infinity : .infinity
+    }
+
+    var forecastPace: String? {
+        guard let hours = projectionWindowHours, let rate = projectionRatePph, state != "out" else { return nil }
+        let value = rate.formatted(.number.precision(.significantDigits(1...2)))
+        return "\(hours) h pace · \(value) points/h"
     }
 }
 
@@ -88,6 +108,13 @@ struct Snapshot: Decodable {
 
     func samples(for row: Pool) -> [Sample] {
         history.first { $0.provider == row.provider && $0.pool == row.pool && $0.window == row.window }?.samples ?? []
+    }
+
+    var risks: [Pool] {
+        pools.filter { $0.atRisk == true }.sorted {
+            if $0.riskETA != $1.riskETA { return $0.riskETA < $1.riskETA }
+            return ($0.usedPercent ?? 0) > ($1.usedPercent ?? 0)
+        }
     }
 }
 
@@ -126,19 +153,84 @@ struct Theme {
     }
 }
 
+private func antigravityIcon(in applications: [URL]) -> NSImage? {
+    let workspace = NSWorkspace.shared
+    let files = FileManager.default
+    for id in ["com.google.antigravity", "com.google.antigravity-ide", "com.google.antigravity.desktop",
+               "com.google.antigravity.insiders", "com.google.antigravity-insiders"] {
+        if let app = workspace.urlForApplication(withBundleIdentifier: id) {
+            return workspace.icon(forFile: app.path)
+        }
+    }
+
+    func search(_ directories: [URL], cask: Bool) -> NSImage? {
+        var iconFile: URL?
+        for directory in directories {
+            guard let contents = files.enumerator(at: directory, includingPropertiesForKeys: nil,
+                                                  options: [.skipsHiddenFiles, .skipsPackageDescendants])
+            else { continue }
+            for case let item as URL in contents {
+                let name = item.lastPathComponent.lowercased()
+                if item.pathExtension.lowercased() == "app" {
+                    contents.skipDescendants()
+                    if (name.contains("antigravity") || (cask && name == "agy.app"))
+                        && files.fileExists(atPath: item.path) {
+                        return workspace.icon(forFile: item.path)
+                    }
+                } else if cask && name.hasSuffix(".icns") {
+                    if name.contains("antigravity") || ["appicon.icns", "agy.icns", "icon.icns"].contains(name) {
+                        iconFile = iconFile ?? item
+                    }
+                }
+            }
+        }
+        return iconFile.flatMap { NSImage(contentsOf: $0) }
+    }
+    if let icon = search(applications, cask: false) { return icon }
+
+    let env = ProcessInfo.processInfo.environment
+    var caskrooms = ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"]
+    if let prefix = env["HOMEBREW_PREFIX"] { caskrooms.append(prefix + "/Caskroom") }
+    if let room = env["HOMEBREW_CASKROOM"] { caskrooms.append(room) }
+    var casks = Set<URL>()
+    let bins = (env["PATH"] ?? "").split(separator: ":").map(String.init) + ["/opt/homebrew/bin", "/usr/local/bin"]
+    for bin in bins {
+        let agy = URL(fileURLWithPath: bin).appendingPathComponent("agy")
+        guard files.isExecutableFile(atPath: agy.path) else { continue }
+        let parts = agy.resolvingSymlinksInPath().pathComponents
+        if let i = parts.lastIndex(of: "Caskroom"), i + 1 < parts.count {
+            casks.insert(URL(fileURLWithPath: NSString.path(withComponents: Array(parts.prefix(i + 2)))))
+        }
+        let prefix = URL(fileURLWithPath: bin).deletingLastPathComponent()
+        caskrooms.append(prefix.appendingPathComponent("Caskroom").path)
+    }
+    for path in Set(caskrooms) {
+        let room = URL(fileURLWithPath: path, isDirectory: true)
+        for cask in (try? files.contentsOfDirectory(at: room, includingPropertiesForKeys: nil)) ?? [] {
+            let name = cask.lastPathComponent.lowercased()
+            if name.contains("antigravity") || name == "agy" { casks.insert(cask) }
+        }
+    }
+    return search(casks.sorted { $0.path < $1.path }, cask: true)
+}
+
 func installedIcons() -> [String: NSImage] {
     let apps = ["Claude": ["Claude", "Claude Desktop"], "ChatGPT": ["ChatGPT", "Codex"],
-                "Antigravity": ["Antigravity", "Antigravity IDE", "Google Antigravity"]]
+                "Antigravity": ["Antigravity", "Antigravity IDE", "Google Antigravity",
+                                "Antigravity 2", "Google Antigravity IDE", "Antigravity Insiders"]]
+    let directories = [URL(fileURLWithPath: "/Applications"),
+                       FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
     var icons: [String: NSImage] = [:]
     for (provider, names) in apps {
         for name in names {
-            let paths = ["/Applications", NSHomeDirectory() + "/Applications"].map { "\($0)/\(name).app" }
-            if let path = paths.first(where: { FileManager.default.fileExists(atPath: $0) }) {
-                icons[provider] = NSWorkspace.shared.icon(forFile: path)
+            let urls = directories.map { $0.appendingPathComponent(name + ".app") }
+            if let app = urls.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+                icons[provider] = NSWorkspace.shared.icon(forFile: app.path)
                 break
             }
         }
     }
+    if icons["Antigravity"] == nil { icons["Antigravity"] = antigravityIcon(in: directories) }
     return icons
 }
 

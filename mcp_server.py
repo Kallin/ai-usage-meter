@@ -3,21 +3,21 @@
 import json
 import sys
 
-from usage import burn_text, collect_usage, percent_text, provider_name, reset_text
+from usage import ALL_MODELS, burn_text, collect_usage, percent_text, provider_name
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 PROVIDER_PROPERTY = {"type": "string", "description": "Claude, ChatGPT, or Antigravity"}
 TOOLS = [
     {
         "name": "ai_usage",
-        "description": "Read allowance windows, recent burn rates, reset times and projected exhaustion.",
+        "description": "Read allowance windows, recent burn rates, reset times and reasons for risk.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "provider": PROVIDER_PROPERTY,
                 "refresh": {
                     "type": "boolean",
-                    "description": "Request a fresh Antigravity reading",
+                    "description": "Bypass the five-minute cache for the selected Claude or Antigravity reports",
                     "default": False,
                 },
             },
@@ -26,7 +26,7 @@ TOOLS = [
     },
     {
         "name": "ai_usage_can_start",
-        "description": "Check usage bars and whether the current pace will exhaust a pool before reset.",
+        "description": "Check usage bars, availability and risk for each window of a pool.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -54,11 +54,8 @@ def text_result(*texts, is_error=False):
 
 
 def describe(row):
-    reset = reset_text(row)
-    if row["resets_at"]:
-        reset += f", {row['resets_at']}"
     return (f"{row['provider']} / {row['pool']} ({row['window']}, "
-            f"{percent_text(row['used_percent'])} used, {burn_text(row)}, {reset})")
+            f"{percent_text(row['used_percent'])} used, {burn_text(row)})")
 
 
 def usage_summary(rows):
@@ -67,8 +64,9 @@ def usage_summary(rows):
                               or "none")
         for state in ("out", "low")
     )
-    risks = [describe(row) for row in rows if row["runs_out_before_reset"] and row["state"] != "out"]
-    return limits + ("\nProjected out before reset: " + "; ".join(risks) if risks else "")
+    risks = [f"{r['provider']} / {r['pool']} ({r['window']}) · {r['at_risk_reason']}"
+             for r in rows if r["at_risk"]]
+    return limits + ("\nAt risk: " + "; ".join(risks) if risks else "")
 
 
 def can_start(rows, pool):
@@ -83,10 +81,10 @@ def can_start(rows, pool):
         reason = describe(row)
         if row["note"]:
             reason += f" ({row['note']})"
-        if row["state"] == "ok" and not row["runs_out_before_reset"]:
+        if row["state"] == "ok" and not row["at_risk"]:
             ready.append(reason)
         else:
-            label = row["state"] if row["state"] != "ok" else "projected out"
+            label = "at risk" if row["at_risk"] else row["state"]
             blockers.append(f"{label}: {reason}")
     if blockers:
         return False, "; ".join(blockers)
@@ -120,6 +118,9 @@ def call_tool(params):
             raise ValueError("pool must be nonempty")
         provider = provider_name(args["provider"])
         rows = collect_usage(provider=provider)
+        if provider == "Claude" and pool.casefold() == "claude" and not any(
+                row["pool"].casefold() == "claude" for row in rows):
+            pool = ALL_MODELS  # Version 2 clients called this pool Claude.
         allowed, reason = can_start(rows, pool)
         result = text_result(f"{'Yes' if allowed else 'No'}. {reason}")
         result["structuredContent"] = {"can_start": allowed, "reason": reason, "windows": [
@@ -136,7 +137,7 @@ def dispatch(method, params):
         return {
             "protocolVersion": version if version in PROTOCOLS else PROTOCOLS[0],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "ai-usage-meter", "version": "2.0.0"},
+            "serverInfo": {"name": "ai-usage-meter", "version": "4.0.0"},
         }
     if method in ("ping", "notifications/initialized"):
         return {}

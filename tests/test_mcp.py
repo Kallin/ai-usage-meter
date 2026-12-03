@@ -10,6 +10,7 @@ class MCPTests(FixtureHome):
     def setUp(self):
         super().setUp()
         self.install_claude()
+        self.install_claude_command()
         self.install_codex()
 
     def exchange(self, *requests):
@@ -40,17 +41,22 @@ class MCPTests(FixtureHome):
         self.assertEqual(responses[2]["result"], {})
         self.assertEqual(self.count_calls(), 0)
 
-    def test_ai_usage_json_and_two_line_summary(self):
+    def test_ai_usage_json_and_summary(self):
         _, reply = self.exchange(self.call(2, "ai_usage"))
         content = reply["result"]["content"]
         self.assertEqual([item["type"] for item in content], ["text", "text"])
         rows = json.loads(content[0]["text"])
-        self.assertEqual(len(rows), 7)
-        out, low = content[1]["text"].splitlines()
+        self.assertEqual(len(rows), 8)
+        out, low, risk = content[1]["text"].splitlines()
         self.assertTrue(out.startswith("Out: Antigravity / Gemini Models"))
         self.assertIn("five hour", out)
-        self.assertTrue(low.startswith("Low: Claude / Claude"))
+        self.assertTrue(low.startswith("Low: Claude / All models"))
+        self.assertIn("Claude / Fable (weekly, 99% used", low)
         self.assertIn("reset", low)
+        self.assertTrue(risk.startswith("At risk: Claude / Fable"))
+        self.assertNotIn("Gemini", risk)
+        fable, = (r for r in rows if r["pool"] == "Fable")
+        self.assertIn(fable["at_risk_reason"], risk)
 
     def test_ai_usage_filter_and_refresh(self):
         _, filtered, first, cached, forced = self.exchange(
@@ -63,6 +69,39 @@ class MCPTests(FixtureHome):
         for response in (first, cached, forced):
             self.assertEqual(len(json.loads(response["result"]["content"][0]["text"])), 4)
         self.assertEqual(self.count_calls(), 2)
+
+    def test_claude_family_answers_and_legacy_all_models_name(self):
+        _, report, low, ready, legacy = self.exchange(
+            self.call(2, "ai_usage", provider="Claude", refresh=True),
+            self.call(3, "ai_usage_can_start", provider="Claude", pool="fAbLe"),
+            self.call(4, "ai_usage_can_start", provider="Claude", pool="Other family"),
+            self.call(5, "ai_usage_can_start", provider="Claude", pool="Claude"),
+        )
+        rows = json.loads(report["result"]["content"][0]["text"])
+        self.assertEqual([(r["pool"], r["window"]) for r in rows],
+                         [(name, "weekly") for name in ("All models", "Fable", "Other family")])
+        for reply, name, used, allowed in [(low, "Fable", 99, False), (ready, "Other family", 12, True),
+                                            (legacy, "All models", 87, False)]:
+            decision = reply["result"]["structuredContent"]
+            self.assertEqual(decision["can_start"], allowed)
+            window, = decision["windows"]
+            self.assertEqual((window["pool"], window["used_percent"]), (name, used))
+            self.assertIn(name, decision["reason"])
+        self.assertEqual(self.count_calls(), 0)
+
+    def test_high_percentage_blocks_even_with_a_higher_configured_low_bar(self):
+        self.claude_report.write_text("Current week (Fable): 99% used · resets tomorrow at 12pm (America/Toronto)")
+        config = self.home / ".config/ai-usage-meter/config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"bars":{"Claude":{"Fable":{"weekly":100}}}}')
+        _, reply = self.exchange(self.call(2, "ai_usage_can_start", provider="Claude", pool="Fable"))
+        decision = reply["result"]["structuredContent"]
+        row, = decision["windows"]
+        self.assertEqual(row["state"], "ok")
+        self.assertTrue(row["at_risk"])
+        self.assertFalse(decision["can_start"])
+        self.assertIn(row["at_risk_reason"], decision["reason"])
+        self.assertIn("too little history", decision["reason"])
 
     def test_can_start_yes_no_and_unknown_pool(self):
         _, yes, no, missing = self.exchange(
@@ -87,9 +126,9 @@ class MCPTests(FixtureHome):
 
     def test_both_tools_report_before_reset_risk_below_usage_bar(self):
         now = int(time.time())
-        old = usage.pool_row("ChatGPT", "Codex", "weekly", now, used=40, as_of=now - 1800)
+        old = usage.pool_row("ChatGPT", "Codex", "five hour", now, used=40, as_of=now - 1800)
         usage.record_history(self.home, [old], now, False, "ChatGPT")
-        limits = {"limit_id": "codex", "primary": {"used_percent": 70, "window_minutes": 10080,
+        limits = {"limit_id": "codex", "primary": {"used_percent": 70, "window_minutes": 300,
                                                      "resets_at": now + 9000}}
         self.install_codex(mtime=now, contents=json.dumps({"rate_limits": limits}))
         _, summary, start = self.exchange(
@@ -100,9 +139,13 @@ class MCPTests(FixtureHome):
         self.assertEqual((row["state"], row["burn_rate_pph"]), ("ok", 60))
         self.assertAlmostEqual(row["runs_out_in_seconds"], 1800, delta=5)
         self.assertIs(row["runs_out_before_reset"], True)
-        self.assertIn("Projected out before reset", summary["result"]["content"][1]["text"])
+        self.assertTrue(row["at_risk"])
+        self.assertEqual(row["projection_window_hours"], 1)
+        self.assertIn(row["at_risk_reason"], summary["result"]["content"][1]["text"])
+        self.assertIn("At risk: ChatGPT / Codex", summary["result"]["content"][1]["text"])
         decision = start["result"]["structuredContent"]
         self.assertFalse(decision["can_start"])
-        self.assertIn("before reset", decision["reason"])
+        self.assertIn("before ", decision["reason"])
+        self.assertIn("60.00 points per hour", decision["reason"])
         self.assertEqual(decision["windows"][0]["burn_rate_pph"], 60)
         self.assertTrue(decision["windows"][0]["runs_out_before_reset"])
