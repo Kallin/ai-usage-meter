@@ -35,7 +35,15 @@ private final class MeterState: ObservableObject {
     @Published var snapshot: Snapshot?
     @Published var reading = false
     @Published var error: String?
-    @Published var days = 1
+    @Published var panelWidth: CGFloat = 1080
+    @Published var columns = 2
+    @Published var fullHeight = true
+    @Published var range: ChartRange = {
+        let saved = UserDefaults.standard.string(forKey: "chartRange") ?? ""
+        return ChartRange(rawValue: saved) ?? .period
+    }() {
+        didSet { UserDefaults.standard.set(range.rawValue, forKey: "chartRange") }
+    }
     @Published var compact = UserDefaults.standard.bool(forKey: "compactMenuBar") {
         didSet { UserDefaults.standard.set(compact, forKey: "compactMenuBar") }
     }
@@ -54,6 +62,8 @@ private final class MeterState: ObservableObject {
     }
 }
 
+private let windowTitlebarInset: CGFloat = 12
+
 private struct LivePanel: View {
     @ObservedObject var state: MeterState
     let refresh: () -> Void
@@ -61,8 +71,10 @@ private struct LivePanel: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { clock in
             MeterPanel(snapshot: state.snapshot, now: clock.date, icons: state.icons,
-                       reading: state.reading, error: state.error, fullHeight: false,
-                       compact: $state.compact, days: $state.days, refresh: refresh,
+                       reading: state.reading, error: state.error, fullHeight: state.fullHeight,
+                       panelWidth: state.panelWidth, columns: state.columns,
+                       topInset: windowTitlebarInset,
+                       compact: $state.compact, range: $state.range, refresh: refresh,
                        copy: { state.copyText() }, quit: { NSApp.terminate(nil) })
         }
     }
@@ -73,11 +85,37 @@ private final class CapsuleHost: NSHostingView<MeterCapsule> {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+private final class MeterWindow: NSWindow {
+    var onRefresh: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+        orderOut(nil)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "w":
+                orderOut(nil)
+                return true
+            case "r":
+                onRefresh?()
+                return true
+            default:
+                break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 @MainActor
-private final class MenuBar: NSObject, NSApplicationDelegate {
+private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private let popover = NSPopover()
     private let state = MeterState()
+    private var window: MeterWindow?
+    private var hasPositionedWindow = false
     private var host: CapsuleHost?
     private var refreshTimer: Timer?
     private var compactSubscription: AnyCancellable?
@@ -85,25 +123,110 @@ private final class MenuBar: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let button = status.button else { return }
         button.target = self
-        button.action = #selector(togglePopover)
-        popover.behavior = .transient
-        let controller = NSHostingController(rootView: LivePanel(state: state) {
-            [weak self] in self?.refresh(force: true)
-        })
-        controller.sizingOptions = []
-        popover.contentViewController = controller
+        button.action = #selector(toggleWindow)
+        button.sendAction(on: [.leftMouseDown])
         compactSubscription = state.$compact.sink { [weak self] compact in
             self?.updateCapsule(compact: compact)
         }
         refresh(force: false)
     }
 
-    @objc private func togglePopover() {
-        if popover.isShown { popover.performClose(nil); return }
-        guard let button = status.button else { return }
-        let height = min(650, (button.window?.screen?.visibleFrame.height ?? 740) - 60)
-        popover.contentSize = NSSize(width: 510, height: height)
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    private func ensureWindow() -> MeterWindow {
+        if let window { return window }
+        let win = MeterWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1080, height: 680),
+            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "AI Usage Meter"
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
+        win.isMovableByWindowBackground = true
+        win.isReleasedWhenClosed = false
+        win.collectionBehavior = [.moveToActiveSpace]
+        win.delegate = self
+        win.onRefresh = { [weak self] in self?.refresh(force: true) }
+
+        let controller = NSHostingController(rootView: LivePanel(state: state) {
+            [weak self] in self?.refresh(force: true)
+        })
+        controller.sizingOptions = []
+        win.contentViewController = controller
+        window = win
+        return win
+    }
+
+    private func targetScreen() -> NSScreen? {
+        if let screen = status.button?.window?.screen { return screen }
+        let mouse = NSEvent.mouseLocation
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) { return screen }
+        return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func updateWindowSize(recenter: Bool) {
+        let win = ensureWindow()
+        let visible = (win.isVisible ? win.screen?.visibleFrame : nil)
+            ?? targetScreen()?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let columns = visible.width >= 1020 ? 2 : 1
+        let width: CGFloat = columns == 2
+            ? min(1080, visible.width - 48)
+            : min(560, visible.width - 32)
+        let maxHeight = max(420, visible.height - 60)
+
+        let measureView = MeterPanel(
+            snapshot: state.snapshot,
+            now: Date(),
+            icons: state.icons,
+            reading: state.reading,
+            error: state.error,
+            fullHeight: true,
+            panelWidth: width,
+            columns: columns,
+            topInset: windowTitlebarInset,
+            compact: .constant(state.compact),
+            range: .constant(state.range),
+            refresh: {},
+            copy: {},
+            quit: {}
+        )
+        let sizer = NSHostingView(rootView: measureView)
+        let fittingHeight = ceil(sizer.fittingSize.height)
+        let neededHeight = max(240, fittingHeight)
+        let fitsWithoutScroll = neededHeight <= maxHeight
+        let targetSize = NSSize(width: width, height: min(neededHeight, maxHeight))
+
+        state.columns = columns
+        state.panelWidth = width
+        state.fullHeight = fitsWithoutScroll
+
+        if recenter || !hasPositionedWindow {
+            let x = visible.midX - targetSize.width / 2
+            let y = visible.midY - targetSize.height / 2 + min(24, (visible.height - targetSize.height) * 0.1)
+            let frame = NSRect(origin: NSPoint(x: round(x), y: round(y)), size: targetSize)
+            win.setFrame(frame, display: true)
+            hasPositionedWindow = true
+        } else {
+            var frame = win.frame
+            let top = frame.maxY
+            frame.size = targetSize
+            frame.origin.y = max(visible.minY + 12, top - targetSize.height)
+            frame.origin.x = min(max(visible.minX + 12, frame.origin.x), visible.maxX - targetSize.width - 12)
+            win.setFrame(frame, display: true)
+        }
+    }
+
+    @objc private func toggleWindow() {
+        let win = ensureWindow()
+        if win.isVisible && NSApp.isActive && win.isKeyWindow {
+            win.orderOut(nil)
+            return
+        }
+        let recenter = !hasPositionedWindow || (win.screen != nil && !win.screen!.visibleFrame.intersects(win.frame))
+        updateWindowSize(recenter: recenter)
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
     }
 
     private func refresh(force: Bool) {
@@ -121,6 +244,9 @@ private final class MenuBar: NSObject, NSApplicationDelegate {
                     self.updateCapsule(compact: self.state.compact)
                 case .failure(let error):
                     self.state.error = error.localizedDescription
+                }
+                if self.window?.isVisible == true {
+                    self.updateWindowSize(recenter: false)
                 }
                 let timer = Timer(timeInterval: 300, repeats: false) { [weak self] _ in
                     Task { @MainActor in self?.refresh(force: false) }
@@ -152,7 +278,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate {
             ["\(row.provider) \(row.name)", row.percentText, row.alertLabel, row.rateText, row.atRiskReason]
                 .compactMap { $0 }.joined(separator: " · ")
         }.joined(separator: "\n")
-        button.toolTip = summary
+        button.toolTip = nil
         button.setAccessibilityLabel(summary.isEmpty ? "AI Usage Meter" : summary)
     }
 }

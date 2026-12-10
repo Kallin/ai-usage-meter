@@ -4,7 +4,7 @@ See how much of each AI allowance you’ve used, how fast it’s going, and whet
 
 <img src="docs/2026-12-03/menubar-dark.png" width="253" alt="Claude all models 87%, Fable 99% with a warning triangle, ChatGPT 13%, and Gemini 100% with a cross">
 
-<img src="docs/2026-12-03/popover-light.png" width="510" alt="Claude card first, with Fable projected to run out in about nine hours before Monday’s reset">
+<img src="docs/2026-12-03/popover-light.png" width="900" alt="Claude card first, with Fable projected to run out in about nine hours before Monday’s reset">
 
 The December 3 fixture uses the supplied percentages with illustrative history. Its Fable reading held steady in the last hour, but the longer trend projects exhaustion in about nine hours. Gemini's five-hour allowance is already out. The bad-day example puts ChatGPT first, and the ordinary day has no risk banner. [December 3 compact capsule](docs/2026-12-03/menubar-compact-dark.png) · [Bad-day popover](docs/bad-day/popover-dark.png) · [Ordinary-day popover](docs/ordinary-day/popover-light.png)
 
@@ -82,7 +82,7 @@ Icons come from installed apps in `/Applications` and `~/Applications`, with Cod
 
 The small ascending bars indicate the provider’s fastest burn over the last hour among available windows. One bar means a positive rate below 3 points per hour, two mean 3 to under 10, and three mean at least 10. **Compact menu bar** hides numbers and burn bars while keeping the gauges and warning marks.
 
-Click the capsule for every allowance’s percentage, reset countdown, reading age, rate and forecast. Providers with an at-risk window move to the top in urgency order. Each promoted card has a one-line banner naming its most urgent window and explaining its forecast and reset. Every affected row is labelled. Each chart covers the selected 24 hours or 7 days on a fixed 0–100% scale. A vertical drop marks an observed reset. The header stays visible while the cards scroll. Its buttons refresh immediately, copy the readings and forecasts as text, or quit. Automatic polls run every five minutes.
+Click the capsule to open a standalone two-column window sized to fit the screen without scrolling (`Esc` or `⌘W` to hide, `⌘R` to refresh), showing every allowance’s percentage, reset countdown, reading age, burn rate, pace and forecast in a structured grid. Providers with an at-risk window move to the top in urgency order, with a warning banner naming the most urgent window. Each chart uses a fixed 0–100% scale and supports **Current period** (from period start through Now to reset, with an even-pace guide and dashed projection line), **24 hours**, or **7 days**. A vertical drop marks an observed reset in history views. The header buttons refresh immediately, copy the readings and forecasts as text, or quit. Automatic polls run every five minutes.
 
 ### Render previews offline
 

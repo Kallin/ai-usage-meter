@@ -3,6 +3,19 @@ import SwiftUI
 
 let providers = ["Claude", "ChatGPT", "Antigravity"]
 
+enum ChartRange: String, CaseIterable, Identifiable {
+    case period = "Current period"
+    case day = "24 hours"
+    case week = "7 days"
+    var id: String { rawValue }
+}
+
+struct ForecastSummary {
+    let value: String
+    let detail: String?
+    let urgent: Bool
+}
+
 struct Pool: Decodable {
     let provider, pool, window, state, burnStatus: String
     let usedPercent, burnRatePph, runsOutInSeconds: Double?
@@ -20,6 +33,14 @@ struct Pool: Decodable {
         return "\(pool) · \(label)"
     }
 
+    var windowDuration: TimeInterval? {
+        switch window {
+        case "five hour": return 5 * 3600
+        case "weekly": return 7 * 86400
+        default: return nil
+        }
+    }
+
     var percentText: String {
         usedPercent.map { $0.formatted(.number.precision(.fractionLength(0...1))) + "%" } ?? "?"
     }
@@ -29,16 +50,127 @@ struct Pool: Decodable {
         return date > now ? "Resets in " + duration(date.timeIntervalSince(now)) : "Reset time passed"
     }
 
+    func shortReset(_ now: Date) -> String {
+        guard let date = resetsAt else { return "Unknown" }
+        return date > now ? "in " + duration(date.timeIntervalSince(now)) : "Passed"
+    }
+
+    func resetClock(timeZone: TimeZone) -> String? {
+        guard let date = resetsAt else { return nil }
+        if window == "five hour" {
+            let format = Date.FormatStyle(date: .omitted, time: .shortened, timeZone: timeZone)
+            return date.formatted(format)
+        }
+        let day = date.formatted(Date.FormatStyle(timeZone: timeZone).weekday(.abbreviated))
+        let time = date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: timeZone))
+        return "\(day) \(time)"
+    }
+
+    func elapsedFraction(at now: Date) -> Double? {
+        guard let date = resetsAt, date > now, let span = windowDuration, span > 0 else { return nil }
+        let start = date.addingTimeInterval(-span)
+        let frac = now.timeIntervalSince(start) / span
+        return min(1, max(0, frac))
+    }
+
     func ageText(_ now: Date) -> String {
         guard let date = asOf else { return "Reading age unknown" }
         let seconds = now.timeIntervalSince(date)
         return seconds < 60 ? "Read just now" : "Read " + duration(seconds) + " ago"
     }
 
+    func shortAge(_ now: Date) -> String {
+        guard let date = asOf else { return "Age unknown" }
+        let seconds = now.timeIntervalSince(date)
+        return seconds < 60 ? "just now" : duration(seconds) + " ago"
+    }
+
+    func isStale(at now: Date) -> Bool {
+        if burnStatus == "stale" { return true }
+        guard let date = asOf else { return false }
+        return now.timeIntervalSince(date) > 900
+    }
+
+    func bannerMessage(_ now: Date, since refresh: Date, timeZone: TimeZone) -> String {
+        let clock = resetClock(timeZone: timeZone)
+        if state == "out" {
+            let resetPart = clock.map { "resets \($0)" } ?? "reset unknown"
+            return "\(name) — allowance exhausted (\(resetPart))"
+        }
+        if runsOutBeforeReset == true, let eta = runsOutInSeconds {
+            let remaining = max(0, eta - now.timeIntervalSince(refresh))
+            let when = remaining <= 0 ? "out now" : "out in " + compactEstimate(remaining)
+            let resetPart = clock.map { "before \($0) reset" } ?? "before reset"
+            return "\(name) — \(when) (\(resetPart))"
+        }
+        let summary = forecastSummary(now, since: refresh)
+        var parts = ["\(percentText) used", summary.value.lowercased()]
+        if let clock {
+            parts.append("resets \(clock)")
+        }
+        return "\(name) — " + parts.joined(separator: ", ")
+    }
+
+    func formattedNote(timeZone: TimeZone) -> String? {
+        guard let note else { return nil }
+        let pattern = #"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return note }
+        let iso = ISO8601DateFormatter()
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let ns = note as NSString
+        let matches = regex.matches(in: note, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return note }
+        var result = note
+        let cal = Calendar.current
+        for match in matches.reversed() {
+            let token = ns.substring(with: match.range)
+            guard let date = iso.date(from: token) ?? isoFrac.date(from: token),
+                  let swiftRange = Range(match.range, in: result) else { continue }
+            let sameDay = asOf.map { cal.isDate(date, inSameDayAs: $0) } ?? false
+            let replacement: String
+            if sameDay {
+                replacement = date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: timeZone))
+            } else {
+                let day = date.formatted(Date.FormatStyle(timeZone: timeZone).month(.abbreviated).day())
+                let time = date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: timeZone))
+                replacement = "\(day) \(time)"
+            }
+            result.replaceSubrange(swiftRange, with: replacement)
+        }
+        return result
+    }
+
+    static func formatRate(_ rate: Double) -> String {
+        if rate == 0 { return "0%/h" }
+        let value = rate.formatted(.number.precision(.significantDigits(1...2)))
+        return "\(value)%/h"
+    }
+
+    var shortHourlyBurn: (value: String, muted: Bool) {
+        if let rate = burnRatePph {
+            return (rate == 0 ? "0%/h" : Self.formatRate(rate), rate == 0)
+        }
+        switch burnStatus {
+        case "stale": return ("Stale", true)
+        case "unknown": return ("—", true)
+        default: return ("Need data", true)
+        }
+    }
+
+    var shortWeeklyPace: (value: String, muted: Bool)? {
+        guard window == "weekly" else { return nil }
+        if state == "out" { return ("—", true) }
+        if let rate = projectionRatePph {
+            return (rate == 0 ? "0%/h" : Self.formatRate(rate), rate == 0)
+        }
+        return ("Need 6h", true)
+    }
+
     var rateText: String {
         if let rate = burnRatePph {
             let value = rate == 0 ? "0" : rate.formatted(.number.precision(.significantDigits(1...2)))
-            return "Last hour · \(value) points/h"
+            return "Last hour · \(value)%/h"
         }
         switch burnStatus {
         case "stale": return "Rate unavailable · stale reading"
@@ -59,6 +191,34 @@ struct Pool: Decodable {
         return runsOutBeforeReset == true ? estimate + " (before reset)" : estimate
     }
 
+    func forecastSummary(_ now: Date, since refresh: Date) -> ForecastSummary {
+        if state == "out" {
+            return ForecastSummary(value: "Exhausted", detail: nil, urgent: true)
+        }
+        let high = (usedPercent ?? 0) >= 90
+        if runsOutBeforeReset == true, let eta = runsOutInSeconds {
+            let remaining = max(0, eta - now.timeIntervalSince(refresh))
+            let val = remaining <= 0 ? "Out now" : "Out in " + compactEstimate(remaining)
+            return ForecastSummary(value: val, detail: "Before reset", urgent: true)
+        }
+        if let eta = runsOutInSeconds {
+            let remaining = max(0, eta - now.timeIntervalSince(refresh))
+            let val = "Out in " + compactEstimate(remaining)
+            return ForecastSummary(value: val, detail: high ? "≥90% used" : "After reset", urgent: atRisk == true)
+        }
+        if projectionRatePph == 0 {
+            return ForecastSummary(value: "Holding steady", detail: high ? "≥90% used" : nil, urgent: atRisk == true)
+        }
+        switch burnStatus {
+        case "stale":
+            return ForecastSummary(value: "Stale reading", detail: high ? "≥90% used" : nil, urgent: atRisk == true)
+        case "unknown":
+            return ForecastSummary(value: "Unavailable", detail: nil, urgent: false)
+        default:
+            return ForecastSummary(value: "Need history", detail: high ? "≥90% used" : nil, urgent: atRisk == true)
+        }
+    }
+
     var alertLabel: String? {
         if state == "out" { return "Out" }
         return atRisk == true ? "At risk" : nil
@@ -70,17 +230,32 @@ struct Pool: Decodable {
 
     var forecastPace: String? {
         guard let hours = projectionWindowHours, let rate = projectionRatePph, state != "out" else { return nil }
-        let value = rate.formatted(.number.precision(.significantDigits(1...2)))
-        return "\(hours) h pace · \(value) points/h"
+        return "\(hours)h pace · \(Self.formatRate(rate))"
     }
 }
 
 func duration(_ seconds: Double) -> String {
-    if seconds >= 86400 * 365 { return "> 1 year" }
+    if seconds >= 86400 * 365 { return ">1y" }
     let minutes = Int(max(0, seconds) / 60)
-    if minutes >= 1440 { return "\(minutes / 1440) d \(minutes % 1440 / 60) h" }
-    if minutes >= 60 { return "\(minutes / 60) h \(minutes % 60) min" }
-    return minutes == 0 ? "<1 min" : "\(minutes) min"
+    if minutes >= 1440 {
+        let d = minutes / 1440
+        let h = (minutes % 1440) / 60
+        return h > 0 ? "\(d)d \(h)h" : "\(d)d"
+    }
+    if minutes >= 60 {
+        let h = minutes / 60
+        let m = minutes % 60
+        return m > 0 ? "\(h)h \(m)m" : "\(h)h"
+    }
+    return minutes == 0 ? "<1m" : "\(minutes)m"
+}
+
+func compactEstimate(_ seconds: Double) -> String {
+    if seconds <= 0 { return "now" }
+    if seconds < 60 { return "<1m" }
+    if seconds < 3600 { return "~\(Int((seconds / 60).rounded()))m" }
+    if seconds < 48 * 3600 { return "~\(Int((seconds / 3600).rounded()))h" }
+    return "~\(Int((seconds / 86400).rounded()))d"
 }
 
 struct Sample: Decodable {
@@ -128,10 +303,17 @@ struct Theme {
     }
     var base: Color { color(0xF2F3F1, 0x171A1A) }
     var card: Color { color(0xFDFEFC, 0x242828) }
+    var subtle: Color { color(0xF4F6F4, 0x1D2121) }
     var ink: Color { color(0x202824, 0xF1F4F1) }
     var secondary: Color { color(0x515C56, 0xBDC6C1) }
+    var muted: Color { color(0x6E7973, 0x8F9A94) }
     var line: Color { color(0xD2D8D3, 0x424B47) }
     var track: Color { color(0xDEE4DF, 0x414A45) }
+    var alertBg: Color { color(0xFCECEB, 0x3D2323) }
+    var alertBorder: Color { color(0xEBB9B6, 0x6E3838) }
+    var alertFg: Color { color(0xA62D2D, 0xFF918E) }
+    var warnBg: Color { color(0xFDF3E7, 0x3B2D1E) }
+    var warnFg: Color { color(0x9A4B10, 0xF9B070) }
 
     static let thresholds: [Double] = [50, 75, 90]
 
@@ -150,6 +332,14 @@ struct Theme {
         }
         stops.append(.init(color: usage(100), location: 1))
         return LinearGradient(stops: stops, startPoint: .bottom, endPoint: .top)
+    }
+
+    var areaGradient: LinearGradient {
+        LinearGradient(
+            colors: [usage(0).opacity(dark ? 0.16 : 0.12), usage(0).opacity(0.01)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 }
 

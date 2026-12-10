@@ -34,8 +34,9 @@ func renderPreviews(_ args: [String]) throws {
         let compact = MeterCapsule(pools: snapshot.pools, icons: [:], compact: true)
         try savePNG(compact, scheme: scheme, to: dir.appendingPathComponent("menubar-compact-\(name).png"))
         let panel = MeterPanel(snapshot: snapshot, now: snapshot.refreshedAt, icons: [:],
-                               reading: false, error: nil, fullHeight: true, compact: .constant(false),
-                               days: .constant(1), refresh: {}, copy: {}, quit: {})
+                               reading: false, error: nil, fullHeight: true,
+                               panelWidth: 1080, columns: 2, compact: .constant(false),
+                               range: .constant(.period), refresh: {}, copy: {}, quit: {})
         try savePNG(panel.fixedSize(), scheme: scheme, to: dir.appendingPathComponent("popover-\(name).png"))
     }
 }
