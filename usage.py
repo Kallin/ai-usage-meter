@@ -107,7 +107,10 @@ FIVE_HOUR = r"(?:five|5)[\s‑-]*(?:hours?|h)(?:\s+(?:window|limit|session))?"
 CLAUDE_WINDOW = re.compile(
     rf"Current\s+(week|session|{FIVE_HOUR})\b", re.I)
 CLAUDE_USAGE = re.compile(
-    r"(?:\s*\((?P<pool>[^()]+)\))?\s*:\s*(?P<used>\d+(?:\.\d+)?)%\s+used\s*·\s*resets\s+(?P<reset>.+)", re.I)
+    r"(?:\s*\((?P<pool>[^()]+)\))?\s*:\s*(?P<used>\d+(?:\.\d+)?)%\s+used"
+    r"(?:\s*·\s*[^·]+)*?\s*·\s*resets\s+(?P<reset>[^·]+?)(?:\s*·.*)?",
+    re.I,
+)
 CLAUDE_RESET = re.compile(
     r"(?:(?:(?P<month>[A-Za-z]+)\s+(?P<day>\d{1,2})|(?P<relative>today|tomorrow))\s+at\s+)?"
     r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<period>am|pm)\s*\((?P<zone>[^()]+)\)", re.I)

@@ -179,6 +179,20 @@ class ClaudeTests(FixtureHome):
             self.assertEqual((row["pool"], row["window"], row["used_percent"]), ("All models", "five hour", 0))
             self.assertEqual(row["resets_at"], "2026-12-04T06:15:00Z")
 
+    def test_claude_extra_middle_segments(self):
+        report = (
+            "Current week (all models): 73% used · day 6 of 7 · resets Dec 14 at 12pm (America/Toronto)\n"
+            "Current week (Fable): 81% used · resets Dec 14 at 12pm (America/Toronto)\n"
+        )
+        rows = usage.parse_claude(report, NOW, NOW)
+        self.assertEqual(
+            [(r["pool"], r["window"], r["used_percent"], r["resets_at"]) for r in rows],
+            [
+                ("All models", "weekly", 73.0, "2026-12-14T17:00:00Z"),
+                ("Fable", "weekly", 81.0, "2026-12-14T17:00:00Z"),
+            ],
+        )
+
     def test_reset_year_and_daylight_saving(self):
         for at, reset, expected in [
             ("2026-12-31T20:00:00Z", "Jan 2 at 12am", "2027-01-02T05:00:00Z"),
