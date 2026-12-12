@@ -5,6 +5,7 @@ private struct PoolGauge: View {
     let provider: String
     let icon: NSImage?
     let sharedIcon, compact: Bool
+    let showReset: Bool
     let now: Date
     @Environment(\.colorScheme) private var scheme
 
@@ -13,6 +14,7 @@ private struct PoolGauge: View {
         let resetPassed = row?.isResetPassed(at: now) ?? false
         let used = resetPassed ? nil : row?.usedPercent
         let alert = row?.effectiveAlertLabel(at: now)
+        let resetLabel = (!compact && showReset) ? row?.compactResetText(now) : nil
         let diameter: CGFloat = sharedIcon ? 15 : 18
         HStack(spacing: 2) {
             ZStack {
@@ -44,13 +46,21 @@ private struct PoolGauge: View {
             }
             .padding(.trailing, alert == nil ? 0 : 6)
             if !compact {
-                Text(resetPassed ? "—" : (row?.percentText ?? "?"))
-                    .font(.system(size: 11, weight: .semibold)).monospacedDigit()
-                    .foregroundStyle(t.usage(used))
+                HStack(alignment: .firstTextBaseline, spacing: 2.5) {
+                    Text(resetPassed ? "—" : (row?.percentText ?? "?"))
+                        .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(t.usage(used))
+                    if let resetLabel {
+                        Text(resetLabel)
+                            .font(.system(size: 9.5, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(t.secondary)
+                    }
+                }
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([provider, row?.name, row?.percentText, alert, row?.atRiskReason]
+        .accessibilityLabel([provider, row?.name, row?.percentText, resetLabel.map { "resets in \($0)" },
+                             alert, row?.atRiskReason]
             .compactMap { $0 }.joined(separator: ", "))
     }
 }
@@ -73,14 +83,20 @@ struct MeterCapsule: View {
         return worst.map { [$0] } ?? []
     }
 
+    private func sameReset(_ a: Pool, _ b: Pool) -> Bool {
+        guard let ra = a.resetsAt, let rb = b.resetsAt else { return false }
+        return abs(ra.timeIntervalSince(rb)) < 60
+    }
+
     var body: some View {
         let theme = Theme(scheme)
         let activeProviders = visibleProviders(in: pools).shown
-        HStack(spacing: 3) {
+        HStack(spacing: 4) {
             ForEach(activeProviders, id: \.self) { provider in
                 let rows = pools.filter { $0.provider == provider }
                 let selected = gauges(rows)
                 let shared = provider == "Claude" && selected.first?.window == "weekly"
+                let sharedReset = selected.count == 2 && sameReset(selected[0], selected[1])
                 let rate = rows.filter { $0.state != "out" && !$0.isResetPassed(at: now) }
                     .compactMap(\.burnRatePph).max() ?? 0
                 let strength = rate >= 10 ? 3 : rate >= 3 ? 2 : rate > 0 ? 1 : 0
@@ -99,11 +115,12 @@ struct MeterCapsule: View {
                     }
                     if selected.isEmpty {
                         PoolGauge(row: nil, provider: provider, icon: icons[provider],
-                                  sharedIcon: false, compact: compact, now: now)
+                                  sharedIcon: false, compact: compact, showReset: false, now: now)
                     }
                     ForEach(selected.indices, id: \.self) { i in
+                        let showReset = !sharedReset || i == selected.count - 1
                         PoolGauge(row: selected[i], provider: provider, icon: icons[provider],
-                                  sharedIcon: shared, compact: compact, now: now)
+                                  sharedIcon: shared, compact: compact, showReset: showReset, now: now)
                     }
                     if !compact && strength > 0 {
                         HStack(alignment: .bottom, spacing: 1) {

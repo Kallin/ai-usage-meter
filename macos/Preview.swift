@@ -57,6 +57,12 @@ func runSelfTests() throws {
     try expect(duration(5 * 86400 + 6 * 3600) == "5d 6h", "duration(5d6h)")
     try expect(compactEstimate(9 * 3600) == "~9h", "compactEstimate(9h)")
     try expect(compactEstimate(3 * 86400) == "~3d", "compactEstimate(3d)")
+    try expect(compactReset(30) == "<1m", "compactReset(30s)")
+    try expect(compactReset(45 * 60) == "45m", "compactReset(45m)")
+    try expect(compactReset(3 * 3600 + 48 * 60) == "3.8h", "compactReset(3.8h)")
+    try expect(compactReset(13 * 3600 + 20 * 60) == "13h", "compactReset(13h)")
+    try expect(compactReset(2 * 86400) == "2d", "compactReset(2d)")
+    try expect(compactReset(3.2 * 86400) == "3.2d", "compactReset(3.2d)")
 
     // 2. Post-reset stale detection & forecast clearing
     let sampleJSON = """

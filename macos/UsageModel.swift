@@ -56,6 +56,11 @@ struct Pool: Decodable {
         return date > now ? "in " + duration(date.timeIntervalSince(now)) : "Passed"
     }
 
+    func compactResetText(_ now: Date) -> String? {
+        guard let date = resetsAt, date > now else { return nil }
+        return compactReset(date.timeIntervalSince(now))
+    }
+
     func resetClock(timeZone: TimeZone) -> String? {
         guard let date = resetsAt else { return nil }
         if window == "five hour" {
@@ -275,6 +280,32 @@ func compactEstimate(_ seconds: Double) -> String {
     if seconds < 3600 { return "~\(Int((seconds / 60).rounded()))m" }
     if seconds < 48 * 3600 { return "~\(Int((seconds / 3600).rounded()))h" }
     return "~\(Int((seconds / 86400).rounded()))d"
+}
+
+func compactReset(_ seconds: Double) -> String {
+    if seconds < 60 { return "<1m" }
+    if seconds < 3600 {
+        let mins = max(1, Int((seconds / 60).rounded()))
+        return mins >= 60 ? "1h" : "\(mins)m"
+    }
+    if seconds < 86400 {
+        let hours = seconds / 3600
+        if hours >= 9.95 {
+            let whole = Int(hours.rounded())
+            return whole >= 24 ? "1d" : "\(whole)h"
+        }
+        let rounded = (hours * 10).rounded() / 10
+        if rounded.truncatingRemainder(dividingBy: 1) == 0 {
+            return "\(Int(rounded))h"
+        }
+        return String(format: "%.1fh", rounded)
+    }
+    let days = seconds / 86400
+    let rounded = (days * 10).rounded() / 10
+    if rounded.truncatingRemainder(dividingBy: 1) == 0 {
+        return "\(Int(rounded))d"
+    }
+    return String(format: "%.1fd", rounded)
 }
 
 struct Sample: Decodable {

@@ -129,6 +129,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     private var hasPositionedWindow = false
     private var host: CapsuleHost?
     private var refreshTimer: Timer?
+    private var clockTimer: Timer?
     private var compactSubscription: AnyCancellable?
     private var alertsSubscription: AnyCancellable?
     private var hotKeyRef: EventHotKeyRef?
@@ -154,10 +155,19 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             if enabled { self?.requestNotificationPermission() }
         }
         registerGlobalHotKey()
+        let tick = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.updateCapsule(compact: self.state.compact)
+            }
+        }
+        clockTimer = tick
+        RunLoop.main.add(tick, forMode: .common)
         refresh(force: false)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        clockTimer?.invalidate()
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
     }

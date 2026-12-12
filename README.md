@@ -7,7 +7,7 @@
 A native macOS menu-bar app, CLI, and MCP server for tracking AI coding subscription quotas across **Claude**, **ChatGPT (Codex)**, and **Antigravity** — showing how much you’ve used, how fast you’re burning through it, and whether it will last until reset.
 
 <p align="center">
-  <img src="docs/2026-12-03/menubar-dark.png" width="280" alt="Menu bar capsule showing Claude, ChatGPT, and Antigravity usage rings">
+  <img src="docs/2026-12-03/menubar-dark.png" width="340" alt="Menu bar capsule showing Claude, ChatGPT, and Antigravity usage rings with reset countdowns">
 </p>
 
 <p align="center">
