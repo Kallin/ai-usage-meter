@@ -9,7 +9,8 @@ module_cache="$build_dir/module-cache"
 mkdir -p "$module_cache" "$build_dir/tmp" "$contents/MacOS" "$contents/Resources"
 
 TMPDIR="$build_dir/tmp" CLANG_MODULE_CACHE_PATH="$module_cache" SWIFT_MODULE_CACHE_PATH="$module_cache" \
-    swiftc -j 1 -target "$(uname -m)-apple-macos13.0" -module-cache-path "$module_cache" -framework AppKit -framework SwiftUI -framework Charts \
+    swiftc -j 1 -target "$(uname -m)-apple-macos13.0" -module-cache-path "$module_cache" \
+    -framework AppKit -framework SwiftUI -framework Charts -framework Carbon -framework UserNotifications \
     -o "$contents/MacOS/AIUsageMeter" MenuBar.swift UsageModel.swift Capsule.swift Popover.swift Preview.swift
 cp "$project_dir/usage.py" "$contents/Resources/usage.py"
 

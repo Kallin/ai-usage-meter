@@ -471,6 +471,30 @@ def read_claude(home, refresh):
     return rows
 
 
+def configured_providers(config_path):
+    try:
+        with config_path.open(encoding="utf-8") as file:
+            config = json.load(file)
+    except (FileNotFoundError, OSError, ValueError, RecursionError):
+        return PROVIDERS
+    if not isinstance(config, dict) or "providers" not in config:
+        return PROVIDERS
+    raw = config.get("providers")
+    if not isinstance(raw, list) or not raw:
+        return PROVIDERS
+    names = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        try:
+            name = provider_name(item)
+        except ValueError:
+            continue
+        if name not in names:
+            names.append(name)
+    return tuple(names) if names else PROVIDERS
+
+
 def apply_bars(rows, config_path):
     try:
         with config_path.open(encoding="utf-8") as file:
@@ -632,9 +656,13 @@ def assess_risk(row):
     """Return the decision and the same snapshot-time explanation for every client."""
     reset = row["resets_at"]
     if reset:
-        local = datetime.fromtimestamp(timestamp(reset))
+        reset_ts = timestamp(reset)
+        local = datetime.fromtimestamp(reset_ts)
         when = local.strftime("%A at %H:%M")
         reset_note = ("reset was " if row["resets_in_seconds"] == 0 else "resets ") + when
+        if (row["resets_in_seconds"] == 0 and row["as_of"]
+                and timestamp(row["as_of"]) < reset_ts):
+            return False, f"reset since last reading ({reset_note})"
     else:
         reset_note = "reset unknown"
     if row["state"] == "out":
@@ -699,13 +727,14 @@ def collect_snapshot(provider=None, refresh=False, home=None, full_history=True)
         "Antigravity": lambda: cached_command(home, "Antigravity", run_antigravity, parse_antigravity, refresh),
     }
     rows = []
+    config_path = home / ".config/ai-usage-meter/config.json"
     selected = provider_name(provider) if provider is not None else None
-    for name in (selected,) if selected else PROVIDERS:
+    for name in (selected,) if selected else configured_providers(config_path):
         try:
             rows.extend(readers[name]())
         except (OSError, ValueError, RecursionError) as error:
             rows.extend(source_error(name, now, str(error)))
-    apply_bars(rows, home / ".config/ai-usage-meter/config.json")
+    apply_bars(rows, config_path)
     now = time.time()
     try:
         groups = record_history(home, rows, now, full_history, selected)

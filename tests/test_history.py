@@ -207,6 +207,11 @@ class HistoryTests(FixtureHome):
         row = self.poll()["pools"][0]
         self.assertEqual(row["burn_status"], "stale")
         self.assertIsNone(row["runs_out_in_seconds"])
+        self.write_claude(NOW - 600, 95, reset=NOW - 1)
+        row = self.poll()["pools"][0]
+        self.assertEqual(row["burn_status"], "stale")
+        self.assertFalse(row["at_risk"])
+        self.assertIn("reset since last reading", row["at_risk_reason"])
 
     def test_concurrent_identical_refreshes(self):
         self.write_claude(NOW, 5)

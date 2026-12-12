@@ -1,6 +1,8 @@
 import AppKit
+import Carbon
 import Combine
 import SwiftUI
+import UserNotifications
 
 private enum ReadingError: LocalizedError {
     case missingCore, pythonFailed(Int32)
@@ -47,6 +49,9 @@ private final class MeterState: ObservableObject {
     @Published var compact = UserDefaults.standard.bool(forKey: "compactMenuBar") {
         didSet { UserDefaults.standard.set(compact, forKey: "compactMenuBar") }
     }
+    @Published var alertsEnabled = UserDefaults.standard.bool(forKey: "alertsEnabled") {
+        didSet { UserDefaults.standard.set(alertsEnabled, forKey: "alertsEnabled") }
+    }
     let icons = installedIcons()
 
     func copyText() {
@@ -55,7 +60,7 @@ private final class MeterState: ObservableObject {
         let lines = snapshot.pools.map { row in
             [row.provider, row.pool, row.window, row.percentText + " used", row.resetText(now),
              row.ageText(now), row.rateText, row.projection(now, since: snapshot.refreshedAt),
-             row.alertLabel ?? row.state, row.note].compactMap { $0 }.joined(separator: " · ")
+             row.effectiveAlertLabel(at: now) ?? row.state, row.note].compactMap { $0 }.joined(separator: " · ")
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
@@ -74,7 +79,8 @@ private struct LivePanel: View {
                        reading: state.reading, error: state.error, fullHeight: state.fullHeight,
                        panelWidth: state.panelWidth, columns: state.columns,
                        topInset: windowTitlebarInset,
-                       compact: $state.compact, range: $state.range, refresh: refresh,
+                       compact: $state.compact, range: $state.range,
+                       alertsEnabled: $state.alertsEnabled, refresh: refresh,
                        copy: { state.copyText() }, quit: { NSApp.terminate(nil) })
         }
     }
@@ -110,8 +116,13 @@ private final class MeterWindow: NSWindow {
     }
 }
 
+private struct PoolStatus {
+    let state: String
+    let atRisk: Bool
+}
+
 @MainActor
-private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate {
+private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let state = MeterState()
     private var window: MeterWindow?
@@ -119,16 +130,127 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var host: CapsuleHost?
     private var refreshTimer: Timer?
     private var compactSubscription: AnyCancellable?
+    private var alertsSubscription: AnyCancellable?
+    private var hotKeyRef: EventHotKeyRef?
+    private var hotKeyHandler: EventHandlerRef?
+    private var previousStatuses: [String: PoolStatus] = [:]
+    private var hasBaselineSnapshot = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let button = status.button else { return }
         button.target = self
         button.action = #selector(toggleWindow)
         button.sendAction(on: [.leftMouseDown])
+
+        UNUserNotificationCenter.current().delegate = self
+        if state.alertsEnabled {
+            requestNotificationPermission()
+        }
+
         compactSubscription = state.$compact.sink { [weak self] compact in
             self?.updateCapsule(compact: compact)
         }
+        alertsSubscription = state.$alertsEnabled.dropFirst().sink { [weak self] enabled in
+            if enabled { self?.requestNotificationPermission() }
+        }
+        registerGlobalHotKey()
         refresh(force: false)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
+        if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
+    }
+
+    private func requestNotificationPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        Task { @MainActor in
+            self.showWindow()
+        }
+        completionHandler()
+    }
+
+    private func registerGlobalHotKey() {
+        // Control + Option + U toggles the window from anywhere without Accessibility permission.
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+                                      eventKind: UInt32(kEventHotKeyPressed))
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        let status = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, _, userData -> OSStatus in
+                guard let userData else { return noErr }
+                let delegate = Unmanaged<MenuBar>.fromOpaque(userData).takeUnretainedValue()
+                Task { @MainActor in delegate.toggleWindow() }
+                return noErr
+            },
+            1,
+            &eventType,
+            selfPtr,
+            &hotKeyHandler
+        )
+        guard status == noErr else { return }
+        let hotKeyID = EventHotKeyID(signature: 0x4149554D, id: 1) // 'AIUM'
+        RegisterEventHotKey(
+            UInt32(kVK_ANSI_U),
+            UInt32(controlKey | optionKey),
+            hotKeyID,
+            GetApplicationEventTarget(),
+            0,
+            &hotKeyRef
+        )
+    }
+
+    private func notifyTransitions(for snapshot: Snapshot) {
+        let now = Date()
+        var current: [String: PoolStatus] = [:]
+        for row in snapshot.pools {
+            let key = "\(row.provider)|\(row.pool)|\(row.window)"
+            let resetPassed = row.isResetPassed(at: now)
+            let effectiveState = resetPassed ? "ok" : row.state
+            let effectiveRisk = !resetPassed && (row.atRisk == true)
+            current[key] = PoolStatus(state: effectiveState, atRisk: effectiveRisk)
+
+            guard hasBaselineSnapshot, state.alertsEnabled, !resetPassed, let prev = previousStatuses[key] else {
+                continue
+            }
+            if prev.state != "out" && effectiveState == "out" {
+                let clock = row.resetClock(timeZone: .current)
+                let body = clock.map { "Allowance exhausted — resets \($0)." } ?? "Allowance exhausted."
+                postNotification(id: "out-\(key)", title: "\(row.provider) · \(row.name) is out", body: body)
+            } else if !prev.atRisk && effectiveRisk {
+                let body = row.bannerMessage(now, since: snapshot.refreshedAt, timeZone: .current)
+                postNotification(id: "risk-\(key)", title: "\(row.provider) · \(row.name) is at risk", body: body)
+            } else if prev.state == "out" && (effectiveState == "ok" || effectiveState == "low") {
+                postNotification(id: "reset-\(key)", title: "\(row.provider) · \(row.name) reset",
+                                 body: "Available again (\(row.percentText) used).")
+            }
+        }
+        previousStatuses = current
+        hasBaselineSnapshot = true
+    }
+
+    private func postNotification(id: String, title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { _ in }
     }
 
     private func ensureWindow() -> MeterWindow {
@@ -187,6 +309,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate {
             topInset: windowTitlebarInset,
             compact: .constant(state.compact),
             range: .constant(state.range),
+            alertsEnabled: .constant(state.alertsEnabled),
             refresh: {},
             copy: {},
             quit: {}
@@ -217,16 +340,21 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    private func showWindow() {
+        let win = ensureWindow()
+        let recenter = !hasPositionedWindow || (win.screen != nil && !win.screen!.visibleFrame.intersects(win.frame))
+        updateWindowSize(recenter: recenter)
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+    }
+
     @objc private func toggleWindow() {
         let win = ensureWindow()
         if win.isVisible && NSApp.isActive && win.isKeyWindow {
             win.orderOut(nil)
             return
         }
-        let recenter = !hasPositionedWindow || (win.screen != nil && !win.screen!.visibleFrame.intersects(win.frame))
-        updateWindowSize(recenter: recenter)
-        NSApp.activate(ignoringOtherApps: true)
-        win.makeKeyAndOrderFront(nil)
+        showWindow()
     }
 
     private func refresh(force: Bool) {
@@ -241,6 +369,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 switch result {
                 case .success(let snapshot):
                     self.state.snapshot = snapshot
+                    self.notifyTransitions(for: snapshot)
                     self.updateCapsule(compact: self.state.compact)
                 case .failure(let error):
                     self.state.error = error.localizedDescription
@@ -259,8 +388,9 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func updateCapsule(compact: Bool) {
         guard let button = status.button else { return }
+        let now = Date()
         let rows = state.snapshot?.pools ?? []
-        let capsule = MeterCapsule(pools: rows, icons: state.icons, compact: compact)
+        let capsule = MeterCapsule(pools: rows, icons: state.icons, compact: compact, now: now)
         let view: CapsuleHost
         if let host {
             view = host
@@ -275,7 +405,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         status.length = ceil(view.fittingSize.width) + 4
         let summary = rows.map { row in
-            ["\(row.provider) \(row.name)", row.percentText, row.alertLabel, row.rateText, row.atRiskReason]
+            ["\(row.provider) \(row.name)", row.percentText, row.effectiveAlertLabel(at: now), row.rateText, row.atRiskReason]
                 .compactMap { $0 }.joined(separator: " · ")
         }.joined(separator: "\n")
         button.toolTip = nil

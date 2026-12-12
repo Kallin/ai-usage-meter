@@ -29,14 +29,15 @@ func renderPreviews(_ args: [String]) throws {
     for scheme in [ColorScheme.light, .dark] {
         let name = scheme == .dark ? "dark" : "light"
         // Monograms keep exported previews independent of installed apps and brand artwork.
-        let capsule = MeterCapsule(pools: snapshot.pools, icons: [:], compact: false)
+        let capsule = MeterCapsule(pools: snapshot.pools, icons: [:], compact: false, now: snapshot.refreshedAt)
         try savePNG(capsule, scheme: scheme, to: dir.appendingPathComponent("menubar-\(name).png"))
-        let compact = MeterCapsule(pools: snapshot.pools, icons: [:], compact: true)
+        let compact = MeterCapsule(pools: snapshot.pools, icons: [:], compact: true, now: snapshot.refreshedAt)
         try savePNG(compact, scheme: scheme, to: dir.appendingPathComponent("menubar-compact-\(name).png"))
         let panel = MeterPanel(snapshot: snapshot, now: snapshot.refreshedAt, icons: [:],
                                reading: false, error: nil, fullHeight: true,
                                panelWidth: 1080, columns: 2, compact: .constant(false),
-                               range: .constant(.period), refresh: {}, copy: {}, quit: {})
+                               range: .constant(.period), alertsEnabled: .constant(false),
+                               refresh: {}, copy: {}, quit: {})
         try savePNG(panel.fixedSize(), scheme: scheme, to: dir.appendingPathComponent("popover-\(name).png"))
     }
 }

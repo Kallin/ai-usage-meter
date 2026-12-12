@@ -52,6 +52,7 @@ struct Pool: Decodable {
 
     func shortReset(_ now: Date) -> String {
         guard let date = resetsAt else { return "Unknown" }
+        if isResetPassed(at: now) { return "Reset passed" }
         return date > now ? "in " + duration(date.timeIntervalSince(now)) : "Passed"
     }
 
@@ -91,8 +92,27 @@ struct Pool: Decodable {
         return now.timeIntervalSince(date) > 900
     }
 
+    func isResetPassed(at now: Date) -> Bool {
+        guard let reset = resetsAt, let observed = asOf else { return false }
+        return observed < reset && reset <= now
+    }
+
+    func effectiveAlertLabel(at now: Date) -> String? {
+        if isResetPassed(at: now) { return nil }
+        return alertLabel
+    }
+
+    func displayColor(theme: Theme, at now: Date) -> Color {
+        if isResetPassed(at: now) { return theme.usage(nil) }
+        return theme.usage(usedPercent)
+    }
+
     func bannerMessage(_ now: Date, since refresh: Date, timeZone: TimeZone) -> String {
         let clock = resetClock(timeZone: timeZone)
+        if isResetPassed(at: now) {
+            let resetPart = clock.map { "reset was \($0)" } ?? "reset passed"
+            return "\(name) — reset since last reading (\(resetPart))"
+        }
         if state == "out" {
             let resetPart = clock.map { "resets \($0)" } ?? "reset unknown"
             return "\(name) — allowance exhausted (\(resetPart))"
@@ -192,6 +212,10 @@ struct Pool: Decodable {
     }
 
     func forecastSummary(_ now: Date, since refresh: Date) -> ForecastSummary {
+        if isResetPassed(at: now) {
+            let tool = provider == "ChatGPT" ? "Codex" : provider
+            return ForecastSummary(value: "Reset passed", detail: "Run \(tool) to refresh", urgent: false)
+        }
         if state == "out" {
             return ForecastSummary(value: "Exhausted", detail: nil, urgent: true)
         }
@@ -424,6 +448,77 @@ func installedIcons() -> [String: NSImage] {
     return icons
 }
 
+func isUninstalledProvider(_ rows: [Pool]) -> Bool {
+    guard !rows.isEmpty else { return true }
+    return rows.allSatisfy { row in
+        guard row.state == "unknown", row.asOf == nil, let note = row.note?.lowercased() else {
+            return false
+        }
+        return note.contains("executable not found")
+            || note.contains("no such file")
+            || note.contains("no rate_limits object")
+    }
+}
+
+func visibleProviders(in pools: [Pool]) -> (shown: [String], hidden: [String]) {
+    let present = providers.filter { name in pools.contains { $0.provider == name } }
+    guard !present.isEmpty else { return (providers, []) }
+    var shown: [String] = []
+    var hidden: [String] = []
+    for name in present {
+        let rows = pools.filter { $0.provider == name }
+        if isUninstalledProvider(rows) {
+            hidden.append(name)
+        } else {
+            shown.append(name)
+        }
+    }
+    return shown.isEmpty ? (present, []) : (shown, hidden)
+}
+
+private struct AntigravityGlyph: View {
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(.sRGB, red: 0.22, green: 0.34, blue: 0.92),
+                            Color(.sRGB, red: 0.45, green: 0.25, blue: 0.88)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            // Stylized floating chevron/A mark
+            Canvas { ctx, sz in
+                let w = sz.width
+                let h = sz.height
+                var apex = Path()
+                apex.move(to: CGPoint(x: w * 0.23, y: h * 0.76))
+                apex.addLine(to: CGPoint(x: w * 0.50, y: h * 0.22))
+                apex.addLine(to: CGPoint(x: w * 0.77, y: h * 0.76))
+                ctx.stroke(apex, with: .color(.white), style: StrokeStyle(
+                    lineWidth: max(1.4, w * 0.125),
+                    lineCap: .round,
+                    lineJoin: .round
+                ))
+                var arc = Path()
+                arc.move(to: CGPoint(x: w * 0.33, y: h * 0.62))
+                arc.addQuadCurve(to: CGPoint(x: w * 0.67, y: h * 0.62),
+                                 control: CGPoint(x: w * 0.50, y: h * 0.50))
+                ctx.stroke(arc, with: .color(.white.opacity(0.92)), style: StrokeStyle(
+                    lineWidth: max(1.1, w * 0.095),
+                    lineCap: .round
+                ))
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
 struct ProviderIcon: View {
     let provider: String
     let image: NSImage?
@@ -433,6 +528,8 @@ struct ProviderIcon: View {
     var body: some View {
         if let image {
             Image(nsImage: image).resizable().interpolation(.high).frame(width: size, height: size)
+        } else if provider == "Antigravity" {
+            AntigravityGlyph(size: size)
         } else {
             let theme = Theme(scheme)
             Text(provider == "ChatGPT" ? "G" : String(provider.prefix(1)))

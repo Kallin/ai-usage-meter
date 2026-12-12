@@ -447,3 +447,12 @@ class EntrypointTests(FixtureHome):
             rows = usage.collect_usage(home=self.home)
         self.assertEqual([row["state"] for row in rows], ["low", "unknown", "unknown"])
         self.assertIn("Executable not found", rows[-1]["note"])
+
+    def test_configured_providers_filters_collection(self):
+        self.install_claude()
+        self.install_codex()
+        config = self.home / ".config/ai-usage-meter/config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"providers":["claude","chatgpt"]}', encoding="utf-8")
+        rows = usage.collect_usage(home=self.home)
+        self.assertEqual({row["provider"] for row in rows}, {"Claude", "ChatGPT"})

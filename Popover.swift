@@ -7,12 +7,24 @@ private struct PlotPoint {
     let run: Int
 }
 
+private struct ScrubPoint {
+    let at: Date
+    let value: Double
+    let projected: Bool
+}
+
+private final class ChartHover: ObservableObject {
+    @Published var date: Date?
+}
+
 private struct UsageChart: View {
     let row: Pool
     let samples: [Sample]
     let refresh: Date
     let range: ChartRange
+    @StateObject private var hover = ChartHover()
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.timeZone) private var timeZone
 
     // Keep the trace open across missing readings. At a reset, draw the drop
     // at its observed time; never interpolate a downward slope across the gap.
@@ -87,6 +99,39 @@ private struct UsageChart: View {
         }
     }
 
+    private func scrubTarget(
+        for date: Date,
+        trace: [PlotPoint],
+        projection: (points: [PlotPoint], color: Color, hitsLimit: Bool)?
+    ) -> ScrubPoint? {
+        if let projection, projection.points.count == 2 {
+            let p0 = projection.points[0]
+            let p1 = projection.points[1]
+            if date > p0.at {
+                let span = p1.at.timeIntervalSince(p0.at)
+                if span > 0 {
+                    let clamped = min(date, p1.at)
+                    let frac = clamped.timeIntervalSince(p0.at) / span
+                    let val = p0.value + frac * (p1.value - p0.value)
+                    return ScrubPoint(at: clamped, value: val, projected: true)
+                }
+            }
+        }
+        guard let nearest = trace.min(by: {
+            abs($0.at.timeIntervalSince(date)) < abs($1.at.timeIntervalSince(date))
+        }) else { return nil }
+        return ScrubPoint(at: nearest.at, value: nearest.value, projected: false)
+    }
+
+    private func scrubTimeText(_ date: Date) -> String {
+        let time = date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: timeZone))
+        if range == .day || (range == .period && row.window == "five hour") {
+            return time
+        }
+        let day = date.formatted(Date.FormatStyle(timeZone: timeZone).weekday(.abbreviated))
+        return "\(day) \(time)"
+    }
+
     var body: some View {
         let theme = Theme(scheme)
         let windowSpan = row.windowDuration ?? 86400
@@ -119,6 +164,7 @@ private struct UsageChart: View {
         let projection = hasFutureReset
             ? trace.last.flatMap { projectionSegment(anchor: $0, domainEnd: domainEnd, theme: theme) }
             : nil
+        let scrubbed = hover.date.flatMap { scrubTarget(for: $0, trace: trace, projection: projection) }
 
         let totalSpan = max(1, domainEnd.timeIntervalSince(domainStart))
         let nowFraction = refresh.timeIntervalSince(domainStart) / totalSpan
@@ -138,7 +184,7 @@ private struct UsageChart: View {
         }()
         let endLabel = hasFutureReset ? "Reset" : "Now"
 
-        ZStack {
+        ZStack(alignment: .top) {
             Chart {
                 ForEach([0, 50, 100], id: \.self) { y in
                     RuleMark(y: .value("Percent used", y))
@@ -192,6 +238,18 @@ private struct UsageChart: View {
                             .foregroundStyle(projection.color)
                     }
                 }
+
+                if let scrubbed {
+                    RuleMark(x: .value("Hover", scrubbed.at))
+                        .lineStyle(StrokeStyle(lineWidth: 1.0))
+                        .foregroundStyle(theme.ink.opacity(0.45))
+                    PointMark(x: .value("Hover", scrubbed.at), y: .value("Used", scrubbed.value))
+                        .symbolSize(48)
+                        .foregroundStyle(theme.card)
+                    PointMark(x: .value("Hover", scrubbed.at), y: .value("Used", scrubbed.value))
+                        .symbolSize(24)
+                        .foregroundStyle(theme.usage(scrubbed.value))
+                }
             }
             .chartXScale(domain: domainStart...domainEnd, range: .plotDimension(padding: 3))
             .chartYScale(domain: 0...100, range: .plotDimension(padding: 2))
@@ -218,13 +276,48 @@ private struct UsageChart: View {
                 }
             }
             .chartLegend(.hidden)
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    Rectangle()
+                        .fill(.clear)
+                        .contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let location):
+                                let plot = geo[proxy.plotAreaFrame]
+                                let x = location.x - plot.origin.x
+                                if x >= 0 && x <= plot.width, let date: Date = proxy.value(atX: x) {
+                                    hover.date = date
+                                } else {
+                                    hover.date = nil
+                                }
+                            case .ended:
+                                hover.date = nil
+                            }
+                        }
+                }
+            }
 
-            if trace.isEmpty {
+            if let scrubbed {
+                let pct = scrubbed.value.formatted(.number.precision(.fractionLength(0...1)))
+                let prefix = scrubbed.projected ? "~" : ""
+                Text("\(scrubTimeText(scrubbed.at)) · \(prefix)\(pct)%")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(theme.ink)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(theme.card.opacity(0.95), in: Capsule())
+                    .overlay(Capsule().strokeBorder(theme.line, lineWidth: 0.7))
+                    .offset(y: -4)
+                    .allowsHitTesting(false)
+            } else if trace.isEmpty {
                 Text("No readings")
                     .font(.caption)
                     .foregroundStyle(theme.secondary)
                     .padding(.horizontal, 5)
                     .background(theme.card)
+                    .frame(maxHeight: .infinity)
             }
         }
         .accessibilityLabel("Percent used chart (\(range.rawValue))")
@@ -274,12 +367,14 @@ private struct AllowanceView: View {
 
     var body: some View {
         let t = Theme(scheme)
-        let color = t.usage(row.usedPercent)
+        let resetPassed = row.isResetPassed(at: now)
+        let color = row.displayColor(theme: t, at: now)
         let forecast = row.forecastSummary(now, since: refresh)
         let hourly = row.shortHourlyBurn
         let elapsed = row.elapsedFraction(at: now)
-        let isOut = row.state == "out"
-        let isUrgent = forecast.urgent || row.atRisk == true
+        let alert = row.effectiveAlertLabel(at: now)
+        let isOut = !resetPassed && row.state == "out"
+        let isUrgent = !resetPassed && (forecast.urgent || row.atRisk == true)
         let stale = row.isStale(at: now)
 
         VStack(alignment: .leading, spacing: 7) {
@@ -289,13 +384,20 @@ private struct AllowanceView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.9)
-                if let alert = row.alertLabel {
+                if let alert {
                     Text(alert)
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(isOut ? t.alertFg : t.warnFg)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
                         .background(isOut ? t.alertBg : t.warnBg, in: Capsule())
+                } else if resetPassed {
+                    Text("Reset")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(t.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(t.track, in: Capsule())
                 }
                 Spacer(minLength: 4)
                 Text(row.shortAge(now))
@@ -314,7 +416,7 @@ private struct AllowanceView: View {
                     if let used = row.usedPercent {
                         Capsule().fill(t.track)
                         Capsule()
-                            .fill(color)
+                            .fill(color.opacity(resetPassed ? 0.55 : 1.0))
                             .frame(width: max(used > 0 ? 4 : 0, geo.size.width * min(100, max(0, used)) / 100))
                     } else {
                         Capsule()
@@ -344,14 +446,14 @@ private struct AllowanceView: View {
                             label: "Resets",
                             value: row.shortReset(now),
                             detail: row.resetClock(timeZone: timeZone),
-                            muted: row.resetsAt == nil
+                            muted: row.resetsAt == nil || resetPassed
                         )
                         MetricCell(
                             label: "Forecast",
                             value: forecast.value,
                             detail: forecast.detail,
                             valueColor: isUrgent ? (isOut || row.runsOutBeforeReset == true ? t.alertFg : t.warnFg) : nil,
-                            muted: !isUrgent && (forecast.value == "Holding steady" || forecast.value == "Need history" || forecast.value == "Stale reading" || forecast.value == "Unavailable")
+                            muted: !isUrgent && (forecast.value == "Holding steady" || forecast.value == "Need history" || forecast.value == "Stale reading" || forecast.value == "Unavailable" || forecast.value == "Reset passed")
                         )
                     }
                     HStack(alignment: .top, spacing: 10) {
@@ -369,7 +471,7 @@ private struct AllowanceView: View {
                         } else {
                             MetricCell(
                                 label: "Period",
-                                value: elapsed.map { "\(Int(($0 * 100).rounded()))% elapsed" } ?? "Not started",
+                                value: elapsed.map { "\(Int(($0 * 100).rounded()))% elapsed" } ?? (resetPassed ? "Reset passed" : "Not started"),
                                 muted: true
                             )
                         }
@@ -459,16 +561,20 @@ struct MeterPanel: View {
     var topInset: CGFloat = 0
     @Binding var compact: Bool
     @Binding var range: ChartRange
+    @Binding var alertsEnabled: Bool
     let refresh, copy, quit: () -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.timeZone) private var timeZone
 
-    private func action(_ label: String, _ symbol: String, perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
-            Image(systemName: symbol).font(.system(size: 13, weight: .medium))
+    private func action(_ label: String, _ symbol: String, active: Bool = false, perform: @escaping () -> Void) -> some View {
+        let t = Theme(scheme)
+        return Button(action: perform) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(active ? t.ink : t.secondary)
                 .frame(width: 29, height: 27)
-                .background(Theme(scheme).card, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme(scheme).line, lineWidth: 0.7))
+                .background(active ? t.track : t.card, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(t.line, lineWidth: 0.7))
         }.buttonStyle(.plain).help(label).accessibilityLabel(label)
     }
 
@@ -553,7 +659,12 @@ struct MeterPanel: View {
             }
         }
         let buttons = HStack(spacing: 5) {
-            action("Refresh now", "arrow.clockwise", perform: refresh)
+            action(alertsEnabled ? "Usage notifications: On" : "Usage notifications: Off",
+                   alertsEnabled ? "bell.fill" : "bell.slash",
+                   active: alertsEnabled) {
+                alertsEnabled.toggle()
+            }
+            action("Refresh now (⌘R)", "arrow.clockwise", perform: refresh)
             action("Copy as text", "doc.on.doc", perform: copy)
             action("Quit", "power", perform: quit)
         }
@@ -589,23 +700,25 @@ struct MeterPanel: View {
         .padding(.bottom, 10)
     }
 
-    private func orderedProviders(in snapshot: Snapshot) -> [String] {
-        let risks = snapshot.risks
-        return (risks.map(\.provider) + providers).reduce(into: [String]()) { names, name in
-            if !names.contains(name) { names.append(name) }
-        }.filter { provider in
-            snapshot.pools.contains { $0.provider == provider }
-        }
+    private func activeRisks(in snapshot: Snapshot) -> [Pool] {
+        snapshot.risks.filter { !$0.isResetPassed(at: now) }
     }
 
-    private func splitIntoTwoColumns(_ order: [String], snapshot: Snapshot) -> ([String], [String]) {
+    private func orderedProviders(in snapshot: Snapshot) -> (shown: [String], hidden: [String]) {
+        let vis = visibleProviders(in: snapshot.pools)
+        let riskOrder = activeRisks(in: snapshot).map(\.provider)
+        let ordered = (riskOrder + vis.shown).reduce(into: [String]()) { names, name in
+            if vis.shown.contains(name) && !names.contains(name) { names.append(name) }
+        }
+        return (ordered, vis.hidden)
+    }
+
+    private func splitIntoTwoColumns(_ order: [String], snapshot: Snapshot, risks: [Pool]) -> ([String], [String]) {
         func weight(_ provider: String) -> Int {
             let count = snapshot.pools.filter { $0.provider == provider }.count
-            let hasBanner = snapshot.risks.contains { $0.provider == provider }
+            let hasBanner = risks.contains { $0.provider == provider }
             return count * 12 + 5 + (hasBanner ? 4 : 0)
         }
-        // Keep the top-priority provider first in the left column, then choose the
-        // most height-balanced partition of the remaining providers.
         guard let first = order.first else { return ([], []) }
         let rest = Array(order.dropFirst())
         let firstW = weight(first)
@@ -617,11 +730,8 @@ struct MeterPanel: View {
                 var leftW = firstW
                 var rightW = 0
                 for i in 0..<rest.count {
-                    if (mask & (1 << i)) != 0 {
-                        leftW += weight(rest[i])
-                    } else {
-                        rightW += weight(rest[i])
-                    }
+                    if (mask & (1 << i)) != 0 { leftW += weight(rest[i]) }
+                    else { rightW += weight(rest[i]) }
                 }
                 guard rightW > 0 else { continue }
                 let diff = abs(leftW - rightW)
@@ -656,13 +766,13 @@ struct MeterPanel: View {
     }
 
     @ViewBuilder
-    private func card(for provider: String, snapshot: Snapshot) -> some View {
+    private func card(for provider: String, snapshot: Snapshot, risks: [Pool]) -> some View {
         let rows = snapshot.pools.filter { $0.provider == provider }
         ProviderCard(
             provider: provider,
             rows: rows,
             snapshot: snapshot,
-            firstRisk: snapshot.risks.first { $0.provider == provider },
+            firstRisk: risks.first { $0.provider == provider },
             icon: icons[provider],
             now: now,
             range: range
@@ -670,32 +780,41 @@ struct MeterPanel: View {
     }
 
     private var cards: some View {
-        VStack(spacing: 10) {
+        let t = Theme(scheme)
+        return VStack(spacing: 10) {
             if let error {
                 Text(error).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
             }
             if let snapshot {
-                let order = orderedProviders(in: snapshot)
+                let risks = activeRisks(in: snapshot)
+                let (order, hidden) = orderedProviders(in: snapshot)
                 if columns > 1 && order.count >= 2 {
-                    let (left, right) = splitIntoTwoColumns(order, snapshot: snapshot)
+                    let (left, right) = splitIntoTwoColumns(order, snapshot: snapshot, risks: risks)
                     HStack(alignment: .top, spacing: 10) {
                         VStack(spacing: 10) {
                             ForEach(left, id: \.self) { provider in
-                                card(for: provider, snapshot: snapshot)
+                                card(for: provider, snapshot: snapshot, risks: risks)
                             }
                         }
                         .frame(maxWidth: .infinity)
                         VStack(spacing: 10) {
                             ForEach(right, id: \.self) { provider in
-                                card(for: provider, snapshot: snapshot)
+                                card(for: provider, snapshot: snapshot, risks: risks)
                             }
                         }
                         .frame(maxWidth: .infinity)
                     }
                 } else {
                     ForEach(order, id: \.self) { provider in
-                        card(for: provider, snapshot: snapshot)
+                        card(for: provider, snapshot: snapshot, risks: risks)
                     }
+                }
+                if !hidden.isEmpty {
+                    Text("Not installed: " + hidden.joined(separator: ", "))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(t.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 4)
                 }
             }
         }

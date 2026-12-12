@@ -5,11 +5,14 @@ private struct PoolGauge: View {
     let provider: String
     let icon: NSImage?
     let sharedIcon, compact: Bool
+    let now: Date
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let t = Theme(scheme)
-        let used = row?.usedPercent
+        let resetPassed = row?.isResetPassed(at: now) ?? false
+        let used = resetPassed ? nil : row?.usedPercent
+        let alert = row?.effectiveAlertLabel(at: now)
         let diameter: CGFloat = sharedIcon ? 15 : 18
         HStack(spacing: 2) {
             ZStack {
@@ -32,22 +35,22 @@ private struct PoolGauge: View {
                 }
             }.frame(width: diameter, height: diameter)
             .overlay(alignment: .topTrailing) {
-                if let row, let label = row.alertLabel {
+                if let row, let label = alert {
                     Image(systemName: row.state == "out" ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
                         .font(.system(size: 9, weight: .bold)).foregroundStyle(t.ink)
                         .background(t.card, in: Circle()).offset(x: 7, y: -1)
                         .accessibilityLabel(label)
                 }
             }
-            .padding(.trailing, row?.alertLabel == nil ? 0 : 6)
+            .padding(.trailing, alert == nil ? 0 : 6)
             if !compact {
-                Text(row?.percentText ?? "?")
+                Text(resetPassed ? "—" : (row?.percentText ?? "?"))
                     .font(.system(size: 11, weight: .semibold)).monospacedDigit()
                     .foregroundStyle(t.usage(used))
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([provider, row?.name, row?.percentText, row?.alertLabel, row?.atRiskReason]
+        .accessibilityLabel([provider, row?.name, row?.percentText, alert, row?.atRiskReason]
             .compactMap { $0 }.joined(separator: ", "))
     }
 }
@@ -56,6 +59,7 @@ struct MeterCapsule: View {
     let pools: [Pool]
     let icons: [String: NSImage]
     let compact: Bool
+    var now: Date = Date()
     @Environment(\.colorScheme) private var scheme
 
     private func gauges(_ rows: [Pool]) -> [Pool] {
@@ -71,31 +75,35 @@ struct MeterCapsule: View {
 
     var body: some View {
         let theme = Theme(scheme)
+        let activeProviders = visibleProviders(in: pools).shown
         HStack(spacing: 3) {
-            ForEach(providers, id: \.self) { provider in
+            ForEach(activeProviders, id: \.self) { provider in
                 let rows = pools.filter { $0.provider == provider }
                 let selected = gauges(rows)
                 let shared = provider == "Claude" && selected.first?.window == "weekly"
-                let rate = rows.filter { $0.state != "out" }.compactMap(\.burnRatePph).max() ?? 0
+                let rate = rows.filter { $0.state != "out" && !$0.isResetPassed(at: now) }
+                    .compactMap(\.burnRatePph).max() ?? 0
                 let strength = rate >= 10 ? 3 : rate >= 3 ? 2 : rate > 0 ? 1 : 0
-                if provider != providers.first {
+                if provider != activeProviders.first {
                     Rectangle().fill(theme.line).frame(width: 1, height: 10)
                 }
                 HStack(spacing: 3) {
                     if shared {
                         ProviderIcon(provider: provider, image: icons[provider], size: 13)
-                        if rows.contains(where: { $0.atRisk == true }) && !selected.contains(where: { $0.atRisk == true }) {
+                        if rows.contains(where: { $0.effectiveAlertLabel(at: now) == "At risk" })
+                            && !selected.contains(where: { $0.effectiveAlertLabel(at: now) == "At risk" }) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 9)).foregroundStyle(theme.ink)
                                 .accessibilityLabel("Another Claude window is at risk")
                         }
                     }
                     if selected.isEmpty {
-                        PoolGauge(row: nil, provider: provider, icon: icons[provider], sharedIcon: false, compact: compact)
+                        PoolGauge(row: nil, provider: provider, icon: icons[provider],
+                                  sharedIcon: false, compact: compact, now: now)
                     }
                     ForEach(selected.indices, id: \.self) { i in
                         PoolGauge(row: selected[i], provider: provider, icon: icons[provider],
-                                  sharedIcon: shared, compact: compact)
+                                  sharedIcon: shared, compact: compact, now: now)
                     }
                     if !compact && strength > 0 {
                         HStack(alignment: .bottom, spacing: 1) {
