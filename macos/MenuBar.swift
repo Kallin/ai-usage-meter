@@ -417,6 +417,14 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 struct MeterApp {
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
+        if args.contains("--self-test") {
+            do { try runSelfTests() }
+            catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(1)
+            }
+            return
+        }
         if args.contains("--render-preview") || args.contains("--fixture") {
             do { try renderPreviews(args) }
             catch {

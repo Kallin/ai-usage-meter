@@ -1,5 +1,9 @@
 # AI Usage Meter
 
+[![CI](https://github.com/Kallin/ai-usage-meter/actions/workflows/ci.yml/badge.svg)](https://github.com/Kallin/ai-usage-meter/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black.svg)](#quick-install-macos-13)
+
 A native macOS menu-bar app, CLI, and MCP server for tracking AI coding subscription quotas across **Claude**, **ChatGPT (Codex)**, and **Antigravity** — showing how much you’ve used, how fast you’re burning through it, and whether it will last until reset.
 
 <p align="center">
@@ -129,19 +133,21 @@ Exposed tools:
 
 ## Development & offline tests
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the repository layout and architecture notes.
+
 ```sh
 # Run the full offline unit test suite (uses fake CLIs and fixture logs)
-/usr/bin/python3 -B -m unittest
+/usr/bin/python3 -B -m unittest -v
 
-# Build only (without installing to ~/Applications)
+# Build only (without installing to ~/Applications) and run Swift self-tests
 ./build.sh
-open "build/AI Usage Meter.app"
+"build/AI Usage Meter.app/Contents/MacOS/AIUsageMeter" --self-test
 
 # Render 2x light & dark preview PNGs offline from checked-in fixtures
 binary="build/AI Usage Meter.app/Contents/MacOS/AIUsageMeter"
-"$binary" --render-preview docs/2026-12-03 --fixture fixtures/2026-12-03.json
-"$binary" --render-preview docs/bad-day --fixture fixtures/bad-day.json
 "$binary" --render-preview docs/ordinary-day --fixture fixtures/ordinary-day.json
+"$binary" --render-preview docs/bad-day --fixture fixtures/bad-day.json
+"$binary" --render-preview docs/2026-12-03 --fixture fixtures/2026-12-03.json
 ```
 
 ## License

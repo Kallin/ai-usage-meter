@@ -1,2 +1,6 @@
 /build/
 __pycache__/
+*.py[cod]
+.DS_Store
+*.swp
+.pytest_cache/

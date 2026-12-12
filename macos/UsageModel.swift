@@ -251,11 +251,6 @@ struct Pool: Decodable {
     var riskETA: Double {
         runsOutBeforeReset == true ? runsOutInSeconds ?? .infinity : .infinity
     }
-
-    var forecastPace: String? {
-        guard let hours = projectionWindowHours, let rate = projectionRatePph, state != "out" else { return nil }
-        return "\(hours)h pace · \(Self.formatRate(rate))"
-    }
 }
 
 func duration(_ seconds: Double) -> String {

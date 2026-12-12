@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python-tests:
+    name: Python tests (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile-check Python modules
+        run: python -m py_compile usage.py mcp_server.py
+      - name: Run unit tests
+        run: python -B -m unittest -v
+
+  macos-app:
+    name: macOS build & smoke tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shell scripts
+        run: |
+          sh -n build.sh install.sh uninstall.sh
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -S warning build.sh install.sh uninstall.sh
+          fi
+      - name: Run Python tests with system python3
+        run: /usr/bin/python3 -B -m unittest -v
+      - name: Build macOS app bundle
+        run: ./build.sh
+      - name: Run Swift model self-tests
+        run: '"build/AI Usage Meter.app/Contents/MacOS/AIUsageMeter" --self-test'
+      - name: Render offline previews for all fixtures
+        run: |
+          binary="build/AI Usage Meter.app/Contents/MacOS/AIUsageMeter"
+          out=$(mktemp -d)
+          for name in ordinary-day bad-day 2026-12-03; do
+            "$binary" --render-preview "$out/$name" --fixture "fixtures/$name.json"
+            for png in menubar-light menubar-dark menubar-compact-light menubar-compact-dark popover-light popover-dark; do
+              test -s "$out/$name/$png.png"
+            done
+          done
+          rm -rf "$out"

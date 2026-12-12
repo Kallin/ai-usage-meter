@@ -66,7 +66,7 @@ ditto "$project_dir/build/AI Usage Meter.app" "$app_dest"
 
 if [ "$register_login" -eq 1 ]; then
     mkdir -p "$HOME/Library/LaunchAgents"
-    cp "$project_dir/LaunchAgent.plist.template" "$plist_dest"
+    cp "$project_dir/macos/LaunchAgent.plist.template" "$plist_dest"
     plutil -replace ProgramArguments.0 -string "$app_dest/Contents/MacOS/AIUsageMeter" "$plist_dest"
     launchctl bootstrap "gui/$uid" "$plist_dest"
     printf '\nInstalled %s and started via LaunchAgent (starts at login).\n' "$app_dest"
