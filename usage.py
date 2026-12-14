@@ -343,17 +343,24 @@ def parse_antigravity(output, as_of, now):
     return rows
 
 
+class CommandFailed(ValueError):
+    """The usage command ran and exited with a nonzero status."""
+
+
 def run_usage_command(home, name, arguments, timeout):
     path = os.pathsep.join((os.environ.get("PATH", os.defpath), str(home / ".local/bin"),
                             "/opt/homebrew/bin", "/usr/local/bin"))
     command = shutil.which(name, path=path)
     if not command:
         raise ValueError(f"Executable not found: {name}")
+    # The menu-bar app starts with only the system PATH. A script CLI ("#!/usr/bin/env node")
+    # must find its interpreter in the same directories the command was found in.
     result = subprocess.run([os.path.abspath(command), "-p", "/usage", *arguments],
                             cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, timeout=timeout, encoding="utf-8")
+                            stderr=subprocess.DEVNULL, timeout=timeout, encoding="utf-8",
+                            env={**os.environ, "PATH": path})
     if result.returncode:
-        raise ValueError(f"Command exited with status {result.returncode}")
+        raise CommandFailed(f"Command exited with status {result.returncode}")
     return result.stdout
 
 
@@ -362,7 +369,14 @@ def run_antigravity(home):
 
 
 def run_claude(home):
-    return run_usage_command(home, os.environ.get(CLAUDE_COMMAND_ENV, "claude"), ["--output-format", "text"], 30)
+    name = os.environ.get(CLAUDE_COMMAND_ENV, "claude")
+    arguments = ["--output-format", "text"]
+    try:
+        # Otherwise every poll leaves a session transcript under ~/.claude/projects.
+        return run_usage_command(home, name, [*arguments, "--no-session-persistence"], 30)
+    except CommandFailed:
+        # A Claude Code release that predates the flag rejects it.
+        return run_usage_command(home, name, arguments, 30)
 
 
 def age_text(seconds):
@@ -452,6 +466,10 @@ def read_claude(home, refresh):
     reported = {(r["pool"], r["window"]): r for r in rows if r["as_of"] is not None}
     try:
         hook = read_claude_hook(home / ".claude/usage-meter.json", time.time())
+    except FileNotFoundError:
+        # The hook file is optional. Reporting its absence would also make the app take a
+        # failed Claude command for a missing one, which it tells apart by "No such file".
+        return rows
     except (OSError, ValueError, RecursionError) as error:
         if not reported:
             add_note(rows[0], f"Hook unavailable: {error}")
@@ -655,16 +673,20 @@ def forecast_duration(seconds):
     return f"in about {int(seconds / scale + 0.5)} {unit}"
 
 
+def reset_since_reading(row):
+    """Whether the reading predates a reset that has since passed, so describes an old window."""
+    return bool(row["resets_at"] and row["as_of"] and row["resets_in_seconds"] == 0
+                and timestamp(row["as_of"]) < timestamp(row["resets_at"]))
+
+
 def assess_risk(row):
     """Return the decision and the same snapshot-time explanation for every client."""
     reset = row["resets_at"]
     if reset:
-        reset_ts = timestamp(reset)
-        local = datetime.fromtimestamp(reset_ts)
+        local = datetime.fromtimestamp(timestamp(reset))
         when = local.strftime("%A at %H:%M")
         reset_note = ("reset was " if row["resets_in_seconds"] == 0 else "resets ") + when
-        if (row["resets_in_seconds"] == 0 and row["as_of"]
-                and timestamp(row["as_of"]) < reset_ts):
+        if reset_since_reading(row):
             return False, f"reset since last reading ({reset_note})"
     else:
         reset_note = "reset unknown"

@@ -3,7 +3,7 @@
 import json
 import sys
 
-from usage import ALL_MODELS, burn_text, collect_usage, percent_text, provider_name
+from usage import ALL_MODELS, burn_text, collect_usage, percent_text, provider_name, reset_since_reading
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 PROVIDER_PROPERTY = {"type": "string", "description": "Claude, ChatGPT, or Antigravity"}
@@ -81,14 +81,17 @@ def can_start(rows, pool):
         reason = describe(row)
         if row["note"]:
             reason += f" ({row['note']})"
-        if row["state"] == "ok" and not row["at_risk"]:
+        # A reading from before a reset describes the old window. ChatGPT is only read again
+        # when Codex next runs, so blocking on such a reading would never clear.
+        if reset_since_reading(row) or (row["state"] == "ok" and not row["at_risk"]):
             ready.append(reason)
         else:
             label = "at risk" if row["at_risk"] else row["state"]
             blockers.append(f"{label}: {reason}")
     if blockers:
         return False, "; ".join(blockers)
-    return True, "All reported windows are below their usage bars: " + "; ".join(ready)
+    return True, ("Every reported window is below its usage bar or has reset since it was read: "
+                  + "; ".join(ready))
 
 
 def call_tool(params):

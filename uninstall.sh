@@ -12,7 +12,7 @@ Usage: ./uninstall.sh [--purge]
 Stops AI Usage Meter and removes the LaunchAgent and ~/Applications/AI Usage Meter.app.
 
 Options:
-  --purge   Also delete local history, cache, and config files.
+  --purge   Also delete local history, cache, config files, and preferences.
 EOF
             exit 0
             ;;
@@ -44,7 +44,8 @@ if [ "$purge" -eq 1 ]; then
     rm -rf "$HOME/Library/Application Support/ai-usage-meter" \
            "$HOME/.cache/ai-usage-meter" \
            "$HOME/.config/ai-usage-meter"
-    printf 'Removed local history, cache, and configuration.\n'
+    defaults delete local.ai-usage-meter >/dev/null 2>&1 || true
+    printf 'Removed local history, cache, configuration, and preferences.\n'
 else
     printf 'Kept local history and config. Run ./uninstall.sh --purge to remove them too.\n'
 fi

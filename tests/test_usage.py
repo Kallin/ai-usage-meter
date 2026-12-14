@@ -20,7 +20,12 @@ import os
 from pathlib import Path
 import sys
 
-if sys.argv[1:] != ["-p", "/usage", "--output-format", "text"] or Path.cwd() != Path("/"):
+expected = ["-p", "/usage", "--output-format", "text", "--no-session-persistence"]
+if os.environ.get("AI_USAGE_TEST_CLAUDE_LEGACY"):
+    if sys.argv[1:] == expected:
+        sys.exit(64)
+    expected.pop()
+if sys.argv[1:] != expected or Path.cwd() != Path("/"):
     sys.exit(81)
 if not os.path.samestat(os.fstat(0), os.stat("/dev/null")):
     sys.exit(82)
@@ -127,8 +132,7 @@ class ClaudeTests(FixtureHome):
     def test_missing_and_invalid_file(self):
         missing, = usage.collect_usage("Claude", home=self.home)
         self.assertEqual(missing["state"], "unknown")
-        self.assertIn("usage-meter.json", missing["note"])
-        self.assertIn("Executable not found", missing["note"])
+        self.assertEqual(missing["note"], f"Executable not found: {self.claude_command}")
         self.install_claude()
         self.claude.write_text("{", encoding="utf-8")
         invalid, = usage.collect_usage("Claude", home=self.home)
@@ -268,6 +272,31 @@ class ClaudeTests(FixtureHome):
             row, = usage.collect_usage("Claude", home=self.home)
         self.assertEqual(run.call_args.kwargs["timeout"], 30)
         self.assertIn("timed out after 30 seconds", row["note"])
+
+    def test_failed_command_without_hook_is_not_reported_as_a_missing_file(self):
+        # The app hides a provider whose only note says a file or executable is missing.
+        self.claude_command.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+        self.claude_command.chmod(0o700)
+        row, = usage.collect_usage("Claude", home=self.home)
+        self.assertEqual((row["state"], row["note"]), ("unknown", "Command exited with status 3"))
+
+    def test_release_without_the_session_flag(self):
+        self.install_claude_command()
+        with patch.dict(os.environ, {"AI_USAGE_TEST_CLAUDE_LEGACY": "1"}):
+            rows = usage.collect_usage("Claude", home=self.home)
+        self.assertEqual([(r["used_percent"], r["note"]) for r in rows], [(87, None), (99, None), (12, None)])
+
+    def test_command_finds_helpers_in_the_fallback_directories(self):
+        helper = self.home / ".local/bin/usage-test-helper"
+        helper.parent.mkdir(parents=True)
+        helper.write_text('#!/bin/sh\ncat "$AI_USAGE_TEST_CLAUDE_REPORT"\n', encoding="utf-8")
+        helper.chmod(0o700)
+        self.claude_report.write_text(CLAUDE_REPORT, encoding="utf-8")
+        self.claude_command.write_text("#!/bin/sh\nexec usage-test-helper\n", encoding="utf-8")
+        self.claude_command.chmod(0o700)
+        with patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
+            rows = usage.collect_usage("Claude", home=self.home)
+        self.assertEqual([r["used_percent"] for r in rows], [87, 99, 12])
 
 
 class CodexTests(FixtureHome):

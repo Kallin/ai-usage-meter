@@ -115,6 +115,22 @@ class MCPTests(FixtureHome):
         self.assertFalse(missing["result"]["structuredContent"]["can_start"])
         self.assertIn("unavailable", missing["result"]["structuredContent"]["reason"])
 
+    def test_reading_from_before_a_passed_reset_does_not_block(self):
+        now = int(time.time())
+        limits = {"limit_id": "codex", "rate_limit_reached_type": "weekly",
+                  "primary": {"used_percent": 100, "window_minutes": 10080, "resets_at": now - 3600}}
+        self.install_codex(mtime=now - 3 * 86400, contents=json.dumps({"rate_limits": limits}))
+        _, start = self.exchange(self.call(2, "ai_usage_can_start", provider="ChatGPT", pool="Codex"))
+        decision = start["result"]["structuredContent"]
+        self.assertTrue(decision["can_start"])
+        self.assertIn("reset since last reading", decision["reason"])
+        self.assertEqual(decision["windows"][0]["state"], "out")
+        # The same exhausted reading still blocks while its reset lies ahead.
+        limits["primary"]["resets_at"] = now + 3600
+        self.install_codex(mtime=now - 60, contents=json.dumps({"rate_limits": limits}))
+        _, start = self.exchange(self.call(2, "ai_usage_can_start", provider="ChatGPT", pool="Codex"))
+        self.assertFalse(start["result"]["structuredContent"]["can_start"])
+
     def test_bad_arguments_and_unknown_method(self):
         _, invalid, missing = self.exchange(
             self.call(2, "ai_usage", refresh="true"),

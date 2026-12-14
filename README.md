@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black.svg)](#quick-install-macos-13)
 
-A native macOS menu-bar app, CLI, and MCP server for tracking AI coding subscription quotas across **Claude**, **ChatGPT (Codex)**, and **Antigravity** — showing how much you’ve used, how fast you’re burning through it, and whether it will last until reset.
+A native macOS menu-bar app, CLI, and MCP server for tracking AI coding subscription quotas across **Claude**, **ChatGPT (Codex)**, and **Antigravity**. It shows how much you’ve used, how fast you’re burning through it, and whether it will last until reset.
 
 <p align="center">
   <img src="docs/2026-12-03/menubar-dark.png" width="340" alt="Menu bar capsule showing Claude, ChatGPT, and Antigravity usage rings with reset countdowns">
@@ -22,16 +22,16 @@ A native macOS menu-bar app, CLI, and MCP server for tracking AI coding subscrip
 
 ## Why
 
-If you bounce between Claude Code, Codex, and Antigravity, every provider hides its 5-hour and weekly limits in a different place — and percentage used alone doesn’t tell you whether you’re actually on track to hit the wall before reset.
+If you bounce between Claude Code, Codex, and Antigravity, every provider hides its 5-hour and weekly limits in a different place, and percentage used alone doesn’t tell you whether you’re on track to hit the wall before reset.
 
 AI Usage Meter polls your local CLI/session sources into one lightweight SQLite history and surfaces everything at a glance:
 
-- **Works with any subset of providers** — use 1, 2, or all 3; uninstalled providers are hidden automatically.
-- **Current-period trend charts** — plots each allowance from `Start → Now → Reset` against an even-pace budget diagonal, with a dashed depletion forecast and interactive hover scrubbing (plus `24 hours` and `7 days` history views).
-- **Zero-scroll floating window + compact menu bar** — single-click the menu bar capsule or press `⌃⌥U` from anywhere (`Esc` / `⌘W` to hide, `⌘R` to refresh).
-- **Burn rate & risk forecasting** — warns when your current pace will exhaust a limit before reset, clears stale alarms automatically once a reset window passes, and offers optional native macOS notifications on state transitions.
-- **Built-in MCP server** — lets your AI agents check remaining headroom (`ai_usage` / `ai_usage_can_start`) before launching long-running tasks.
-- **100% local, zero third-party dependencies** — pure Swift/SwiftUI + Swift Charts + stdlib Python 3. Reads only local CLI output and session logs; sends no telemetry anywhere.
+- **Works with any subset of providers:** use 1, 2, or all 3; uninstalled providers are hidden automatically.
+- **Current-period trend charts:** plots each allowance from `Start → Now → Reset` against an even-pace budget diagonal, with a dashed depletion forecast and interactive hover scrubbing (plus `24 hours` and `7 days` history views).
+- **Zero-scroll floating window + compact menu bar:** single-click the menu bar capsule or press `⌃⌥U` from anywhere (`Esc` / `⌘W` to hide, `⌘R` to refresh).
+- **Burn rate & risk forecasting:** warns when your current pace will exhaust a limit before reset, clears stale alarms automatically once a reset window passes, and offers optional native macOS notifications on state transitions.
+- **Built-in MCP server:** lets your AI agents check remaining headroom (`ai_usage` / `ai_usage_can_start`) before launching long-running tasks.
+- **100% local, zero third-party dependencies:** pure Swift/SwiftUI + Swift Charts + stdlib Python 3. Reads only local CLI output and session logs; sends no telemetry anywhere.
 
 ## Quick install (macOS 13+)
 
@@ -47,17 +47,21 @@ cd ai-usage-meter
 
 - **Try without start-at-login:** `./install.sh --no-login`
 - **Upgrade later:** `git pull && ./install.sh`
-- **Uninstall:** `./uninstall.sh` (add `--purge` to also remove local history, cache, and config)
+- **Uninstall:** `./uninstall.sh` (add `--purge` to also remove local history, cache, config, and preferences)
 
 ## Supported providers
 
 | Provider | Tracked windows | Local source |
 | --- | --- | --- |
-| **Claude** | All models, each reported model family, and 5-hour session when available | `claude -p "/usage" --output-format text` (with optional fallback to `~/.claude/usage-meter.json`) |
+| **Claude** | All models, each reported model family, and 5-hour session when available | `claude -p "/usage" --output-format text --no-session-persistence` (with optional fallback to `~/.claude/usage-meter.json`) |
 | **ChatGPT (Codex)** | Weekly and 5-hour limits | Latest `rate_limits` entry in the newest matching log under `~/.codex/sessions/` |
 | **Antigravity** | Gemini Models, Claude and GPT models (weekly + 5-hour) | `agy -p /usage --print-timeout 40s` |
 
 Claude and Antigravity use a 5-minute local cache in `~/.cache/ai-usage-meter/`. If a refresh fails, the last good reading is preserved with its age. Uninstalled providers are automatically hidden in the menu bar and main window.
+
+The menu-bar app starts with only the system `PATH`, so `claude` and `agy` are also looked up in `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. A CLI installed anywhere else (under nvm, asdf, or mise, for example) is found by the CLI and MCP server, which inherit your shell's `PATH`, but shows as not installed in the app.
+
+`~/.claude/usage-meter.json` is not created by this project. It is an optional file that your own Claude Code status line script can write, with `at` (epoch seconds), `seven_day` and `five_hour` (percent used), and `seven_day_resets_at` and `five_hour_resets_at` (epoch seconds). It fills in when `/usage` is unavailable or omits a window, and a weekly reading that differs from `/usage` is shown as a note.
 
 ## Configuration (optional)
 
@@ -88,12 +92,12 @@ Every poll from the app, CLI, or MCP appends new samples to `~/Library/Applicati
 
 ## Shortcuts & menu bar
 
-- **Click capsule** or press **`⌃⌥U`** — open/focus or hide the window from any app or Space
-- **`Esc`** or **`⌘W`** — hide the window
-- **`⌘R`** — force-refresh all providers
-- **Bell icon** — toggle native macOS notifications for newly `At risk`, newly `Out`, or reset-to-available transitions
-- **Hover any chart** — scrub exact timestamps and percentages across both history and projected trend lines
-- **Compact menu bar** — hides percentage numbers and burn-rate bars, keeping only the rings and alert badges
+- **Click capsule** or press **`⌃⌥U`**: open/focus or hide the window from any app or Space
+- **`Esc`** or **`⌘W`**: hide the window
+- **`⌘R`**: force-refresh all providers
+- **Bell icon**: toggle native macOS notifications for newly `At risk`, newly `Out`, or reset-to-available transitions
+- **Hover any chart**: scrub exact timestamps and percentages across both history and projected trend lines
+- **Compact menu bar**: hides percentage numbers and burn-rate bars, keeping only the rings and alert badges
 
 ## CLI
 
@@ -128,8 +132,8 @@ agy mcp add ai_usage -- /usr/bin/python3 -B "$PWD/mcp_server.py"
 ```
 
 Exposed tools:
-- `ai_usage(provider?, refresh?)` — returns current JSON rows plus a concise summary of out, low, and at-risk windows.
-- `ai_usage_can_start(provider, pool)` — answers yes/no before starting work, blocking when a window is out, low, unknown, or at risk.
+- `ai_usage(provider?, refresh?)`: returns current JSON rows plus a concise summary of out, low, and at-risk windows.
+- `ai_usage_can_start(provider, pool)`: answers yes/no before starting work, blocking when a window is out, low, unknown, or at risk. A reading taken before a reset that has since passed does not block.
 
 ## Development & offline tests
 

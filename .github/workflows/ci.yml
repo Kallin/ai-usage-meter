@@ -14,8 +14,8 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - name: Compile-check Python modules
@@ -23,17 +23,22 @@ jobs:
       - name: Run unit tests
         run: python -B -m unittest -v
 
+  shell-lint:
+    name: Shell script lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # ShellCheck ships with the Ubuntu runner image, not the macOS one.
+      - name: Run ShellCheck
+        run: shellcheck -S warning build.sh install.sh uninstall.sh
+
   macos-app:
     name: macOS build & smoke tests
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - name: Check shell scripts
-        run: |
-          sh -n build.sh install.sh uninstall.sh
-          if command -v shellcheck >/dev/null 2>&1; then
-            shellcheck -S warning build.sh install.sh uninstall.sh
-          fi
+      - uses: actions/checkout@v7
+      - name: Check shell script syntax
+        run: sh -n build.sh install.sh uninstall.sh
       - name: Run Python tests with system python3
         run: /usr/bin/python3 -B -m unittest -v
       - name: Build macOS app bundle

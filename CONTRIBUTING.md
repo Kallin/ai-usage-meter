@@ -28,15 +28,15 @@ ai-usage-meter/
 
 - **Zero external dependencies:** Python stdlib only (`usage.py`, `mcp_server.py`) and Apple system frameworks only (`AppKit`, `SwiftUI`, `Charts`, `Carbon`, `UserNotifications`).
 - **Single source of truth:** All provider parsing, history storage, burn-rate calculation, risk assessment, and menu-slot selection live in `usage.py`. The CLI, MCP server, and macOS app all consume the same JSON snapshot.
-- **Offline-first testing:** Every test runs hermetically with fake CLIs and fixture logs — no live credentials or network access required.
+- **Offline-first testing:** Every test runs hermetically with fake CLIs and fixture logs. No live credentials or network access are required.
 
 ## Running checks locally
 
 ```sh
-# 1. Shell script syntax checks
+# 1. Shell script syntax checks (CI also runs ShellCheck at warning severity)
 sh -n build.sh install.sh uninstall.sh
 
-# 2. Python unit tests (60 tests covering parsers, SQLite history, forecasting, MCP)
+# 2. Python unit tests (parsers, SQLite history, forecasting, MCP)
 /usr/bin/python3 -B -m unittest -v
 
 # 3. Build macOS app bundle and run Swift model self-tests

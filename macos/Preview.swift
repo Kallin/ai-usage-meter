@@ -109,6 +109,29 @@ func runSelfTests() throws {
     try expect(vis.shown == ["Claude", "ChatGPT"], "shown providers should hide uninstalled Antigravity")
     try expect(vis.hidden == ["Antigravity"], "hidden providers should contain Antigravity")
 
+    // A command that ran and failed is an error to show, unlike a missing source.
+    let failedJSON = """
+    {
+      "refreshed_at": "2026-12-10T16:15:00Z",
+      "pools": [
+        {
+          "provider": "Claude", "pool": "Claude", "window": "unknown",
+          "state": "unknown", "burn_status": "unknown",
+          "note": "Command exited with status 1"
+        },
+        {
+          "provider": "ChatGPT", "pool": "ChatGPT", "window": "unknown",
+          "state": "unknown", "burn_status": "unknown",
+          "note": "[Errno 2] No such file or directory: '/Users/example/.codex/sessions'"
+        }
+      ],
+      "history": []
+    }
+    """
+    let failedVis = visibleProviders(in: try Snapshot.read(Data(failedJSON.utf8)).pools)
+    try expect(failedVis.shown == ["Claude"], "a failed provider command should stay visible")
+    try expect(failedVis.hidden == ["ChatGPT"], "a missing sessions directory should hide ChatGPT")
+
     // 4. Local note timestamp formatting
     let toronto = TimeZone(identifier: "America/Toronto")!
     let formatted = claude.formattedNote(timeZone: toronto) ?? ""

@@ -38,7 +38,8 @@ if [ "$major_ver" -lt 13 ]; then
     exit 1
 fi
 
-if ! command -v swiftc >/dev/null 2>&1; then
+# /usr/bin/swiftc exists as a stub even without the tools, so ask xcode-select.
+if ! xcode-select -p >/dev/null 2>&1; then
     printf 'Xcode Command Line Tools are required. Install them with:\n  xcode-select --install\n' >&2
     exit 1
 fi
@@ -67,10 +68,23 @@ ditto "$project_dir/build/AI Usage Meter.app" "$app_dest"
 if [ "$register_login" -eq 1 ]; then
     mkdir -p "$HOME/Library/LaunchAgents"
     cp "$project_dir/macos/LaunchAgent.plist.template" "$plist_dest"
-    plutil -replace ProgramArguments.0 -string "$app_dest/Contents/MacOS/AIUsageMeter" "$plist_dest"
-    launchctl bootstrap "gui/$uid" "$plist_dest"
+    plutil -replace Program -string "$app_dest/Contents/MacOS/AIUsageMeter" "$plist_dest"
+    # launchd may still be removing the previous job, which fails the bootstrap
+    # with "5: Input/output error". Give it a few seconds.
+    attempt=1
+    until launchctl bootstrap "gui/$uid" "$plist_dest" 2>/dev/null; do
+        if [ "$attempt" -ge 5 ]; then
+            printf 'Installed %s, but launchd would not start it. Try again with:\n' "$app_dest" >&2
+            printf '  launchctl bootstrap gui/%s "%s"\n' "$uid" "$plist_dest" >&2
+            exit 1
+        fi
+        attempt=$((attempt + 1))
+        sleep 1
+    done
     printf '\nInstalled %s and started via LaunchAgent (starts at login).\n' "$app_dest"
 else
+    # An earlier install may have registered the LaunchAgent.
+    rm -f "$plist_dest"
     open "$app_dest"
     printf '\nInstalled %s and launched (not registered to start at login).\n' "$app_dest"
 fi
