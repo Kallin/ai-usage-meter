@@ -9,7 +9,7 @@ module_cache="$build_dir/module-cache"
 mkdir -p "$module_cache" "$build_dir/tmp" "$contents/MacOS" "$contents/Resources"
 
 TMPDIR="$build_dir/tmp" CLANG_MODULE_CACHE_PATH="$module_cache" SWIFT_MODULE_CACHE_PATH="$module_cache" \
-    swiftc -j 1 -target "$(uname -m)-apple-macos13.0" -module-cache-path "$module_cache" \
+    swiftc -O -j 1 -target "$(uname -m)-apple-macos13.0" -module-cache-path "$module_cache" \
     -framework AppKit -framework SwiftUI -framework Charts -framework Carbon -framework UserNotifications \
     -o "$contents/MacOS/AIUsageMeter" \
     macos/MenuBar.swift macos/UsageModel.swift macos/Capsule.swift macos/DashboardView.swift macos/Preview.swift
@@ -39,5 +39,9 @@ cat > "$contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+if command -v codesign >/dev/null 2>&1; then
+    codesign --force --sign - "$build_dir/AI Usage Meter.app" >/dev/null 2>&1 || true
+fi
 
 printf 'Built %s\n' "$build_dir/AI Usage Meter.app"

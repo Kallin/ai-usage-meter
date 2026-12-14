@@ -177,6 +177,8 @@ def handle_line(line):
         result = dispatch(request["method"], params)
     except RPCError as error:
         return error_response(id_value, error.code, str(error))
+    except Exception as error:
+        return error_response(id_value, -32603, f"Internal error: {error}")
     return {"jsonrpc": "2.0", "id": id_value, "result": result}
 
 

@@ -28,7 +28,7 @@ AI Usage Meter polls your local CLI/session sources into one lightweight SQLite 
 
 - **Works with any subset of providers:** use 1, 2, or all 3; uninstalled providers are hidden automatically.
 - **Current-period trend charts:** plots each allowance from `Start → Now → Reset` against an even-pace budget diagonal, with a dashed depletion forecast and interactive hover scrubbing (plus `24 hours` and `7 days` history views).
-- **Zero-scroll floating window + compact menu bar:** single-click the menu bar capsule or press `⌃⌥U` from anywhere (`Esc` / `⌘W` to hide, `⌘R` to refresh).
+- **Zero-scroll floating window + compact menu bar:** single-click the menu bar capsule or press `⌃⌥⇧U` from anywhere (`Esc` / `⌘W` to hide, `⌘R` to refresh).
 - **Burn rate & risk forecasting:** warns when your current pace will exhaust a limit before reset, clears stale alarms automatically once a reset window passes, and offers optional native macOS notifications on state transitions.
 - **Built-in MCP server:** lets your AI agents check remaining headroom (`ai_usage` / `ai_usage_can_start`) before launching long-running tasks.
 - **100% local, zero third-party dependencies:** pure Swift/SwiftUI + Swift Charts + stdlib Python 3. Reads only local CLI output and session logs; sends no telemetry anywhere.
@@ -92,7 +92,7 @@ Every poll from the app, CLI, or MCP appends new samples to `~/Library/Applicati
 
 ## Shortcuts & menu bar
 
-- **Click capsule** or press **`⌃⌥U`**: open/focus or hide the window from any app or Space
+- **Click capsule** or press **`⌃⌥⇧U`**: open/focus or hide the window from any app or Space
 - **`Esc`** or **`⌘W`**: hide the window
 - **`⌘R`**: force-refresh all providers
 - **Bell icon**: toggle native macOS notifications for newly `At risk`, newly `Out`, or reset-to-available transitions
@@ -156,4 +156,4 @@ binary="build/AI Usage Meter.app/Contents/MacOS/AIUsageMeter"
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). AI Usage Meter is an independent open-source project and is not affiliated with Anthropic, OpenAI, or Google.

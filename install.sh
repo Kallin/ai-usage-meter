@@ -92,7 +92,7 @@ fi
 cat <<EOF
 
 Tips:
-  - Click the menu-bar capsule or press Control+Option+U to toggle the window.
+  - Click the menu-bar capsule or press Control+Option+Shift+U to toggle the window.
   - Uninstalled providers are hidden automatically.
   - To uninstall later: ./uninstall.sh
 

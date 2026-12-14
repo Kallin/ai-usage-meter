@@ -196,7 +196,8 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     }
 
     private func registerGlobalHotKey() {
-        // Control + Option + U toggles the window from anywhere without Accessibility permission.
+        // Control + Option + Shift + U toggles the window without Accessibility permission
+        // and avoids conflicts with Rectangle/Magnet's Control+Option+U shortcut.
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
                                       eventKind: UInt32(kEventHotKeyPressed))
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
@@ -217,7 +218,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         let hotKeyID = EventHotKeyID(signature: 0x4149554D, id: 1) // 'AIUM'
         RegisterEventHotKey(
             UInt32(kVK_ANSI_U),
-            UInt32(controlKey | optionKey),
+            UInt32(controlKey | optionKey | shiftKey),
             hotKeyID,
             GetApplicationEventTarget(),
             0,

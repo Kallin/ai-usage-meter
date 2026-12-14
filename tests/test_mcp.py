@@ -140,6 +140,16 @@ class MCPTests(FixtureHome):
         self.assertEqual(missing["error"]["code"], -32601)
         self.assertEqual(self.count_calls(), 0)
 
+    def test_unexpected_exception_returns_internal_error(self):
+        import mcp_server
+        from unittest.mock import patch
+
+        with patch.object(mcp_server, "dispatch", side_effect=RuntimeError("boom")):
+            reply = mcp_server.handle_line(b'{"jsonrpc":"2.0","id":9,"method":"ping"}')
+        self.assertEqual(reply["id"], 9)
+        self.assertEqual(reply["error"]["code"], -32603)
+        self.assertIn("boom", reply["error"]["message"])
+
     def test_both_tools_report_before_reset_risk_below_usage_bar(self):
         now = int(time.time())
         old = usage.pool_row("ChatGPT", "Codex", "five hour", now, used=40, as_of=now - 1800)
